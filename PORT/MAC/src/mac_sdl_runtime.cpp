@@ -39,6 +39,16 @@ static unsigned char MacKeyState[256];
 static unsigned char MacToggleState[256];
 static POINT MacMousePoint = {0, 0};
 static bool MacUnmodifiedKeyDispatch = false;
+#if defined(RA_MOBILE_TOUCH)
+static bool MacMobileTextInputActive = false;
+
+static void mac_mobile_show_text_input(void)
+{
+	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "1");
+	SDL_SetHint(SDL_HINT_RETURN_KEY_HIDES_IME, "0");
+	SDL_StartTextInput();
+}
+#endif
 
 #if defined(RA_MOBILE_TOUCH)
 static MobileTouchGesture MobileTouch;
@@ -518,6 +528,114 @@ static int mac_ascii_from_vk(UINT virt_key, BYTE const *state, LPWORD out)
 	}
 }
 
+#if defined(RA_MOBILE_TOUCH)
+static bool mac_ime_key_is_text(int vk)
+{
+	if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+		return true;
+	}
+	if (vk == VK_SPACE) {
+		return true;
+	}
+	switch (vk) {
+		case VK_NONE_BA:
+		case VK_NONE_BB:
+		case VK_NONE_BC:
+		case VK_NONE_BD:
+		case VK_NONE_BE:
+		case VK_NONE_BF:
+		case VK_NONE_C0:
+		case VK_NONE_DB:
+		case VK_NONE_DC:
+		case VK_NONE_DD:
+		case VK_NONE_DE:
+			return true;
+		default:
+			break;
+	}
+	return false;
+}
+
+static bool mac_ime_key_is_modifier(int vk)
+{
+	return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_CAPITAL;
+}
+
+static bool mac_text_char_to_key(unsigned char ch, int *vk, int *shift)
+{
+	int code = 0;
+	int shifted = 0;
+
+	if (ch >= 'a' && ch <= 'z') {
+		code = 'A' + (ch - 'a');
+	} else if (ch >= 'A' && ch <= 'Z') {
+		code = 'A' + (ch - 'A');
+		shifted = 1;
+	} else if (ch >= '0' && ch <= '9') {
+		code = ch;
+	} else {
+		switch (ch) {
+			case ' ': code = VK_SPACE; break;
+			case '!': code = '1'; shifted = 1; break;
+			case '@': code = '2'; shifted = 1; break;
+			case '#': code = '3'; shifted = 1; break;
+			case '$': code = '4'; shifted = 1; break;
+			case '%': code = '5'; shifted = 1; break;
+			case '^': code = '6'; shifted = 1; break;
+			case '&': code = '7'; shifted = 1; break;
+			case '*': code = '8'; shifted = 1; break;
+			case '(': code = '9'; shifted = 1; break;
+			case ')': code = '0'; shifted = 1; break;
+			case ';': code = VK_NONE_BA; break;
+			case ':': code = VK_NONE_BA; shifted = 1; break;
+			case '=': code = VK_NONE_BB; break;
+			case '+': code = VK_NONE_BB; shifted = 1; break;
+			case ',': code = VK_NONE_BC; break;
+			case '<': code = VK_NONE_BC; shifted = 1; break;
+			case '-': code = VK_NONE_BD; break;
+			case '_': code = VK_NONE_BD; shifted = 1; break;
+			case '.': code = VK_NONE_BE; break;
+			case '>': code = VK_NONE_BE; shifted = 1; break;
+			case '/': code = VK_NONE_BF; break;
+			case '?': code = VK_NONE_BF; shifted = 1; break;
+			case '`': code = VK_NONE_C0; break;
+			case '~': code = VK_NONE_C0; shifted = 1; break;
+			case '[': code = VK_NONE_DB; break;
+			case '{': code = VK_NONE_DB; shifted = 1; break;
+			case '\\': code = VK_NONE_DC; break;
+			case '|': code = VK_NONE_DC; shifted = 1; break;
+			case ']': code = VK_NONE_DD; break;
+			case '}': code = VK_NONE_DD; shifted = 1; break;
+			case '\'': code = VK_NONE_DE; break;
+			case '"': code = VK_NONE_DE; shifted = 1; break;
+			default: return false;
+		}
+	}
+
+	if (vk) *vk = code;
+	if (shift) *shift = shifted;
+	return true;
+}
+
+static void mac_inject_text_event(char const *text)
+{
+	if (!text) {
+		return;
+	}
+	for (unsigned char const *cursor = (unsigned char const *)text; *cursor; ++cursor) {
+		unsigned char ch = *cursor;
+		if (ch < 0x20 || ch > 0x7E) {
+			continue;
+		}
+		int vk = 0;
+		int shift = 0;
+		if (mac_text_char_to_key(ch, &vk, &shift)) {
+			CNC95_MobileInjectKey((unsigned int)vk, shift);
+		}
+	}
+}
+#endif
+
 static int mac_vk_from_button(unsigned char button)
 {
 	switch (button) {
@@ -794,7 +912,6 @@ static void mobile_camera_apply_view_pan(float dx, float dy)
 	int map_w = 0;
 	int map_h = 0;
 	if (!mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h)) {
-		CNC95_MobilePanView(dx, dy);
 		return;
 	}
 
@@ -1276,6 +1393,16 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 #if defined(RA_MOBILE_TOUCH)
 			case SDL_FINGERDOWN: {
 				CNC95_SetMobileTouchMode(1);
+				#if defined(RA_MOBILE_TOUCH)
+				/*
+				**	If the IME was dismissed while a name/save prompt is still
+				**	waiting (for example after minimizing the app), let a tap
+				**	bring the keyboard back.
+				*/
+				if (MacMobileTextInputActive && MacWindow && !SDL_IsScreenKeyboardShown(MacWindow)) {
+					mac_mobile_show_text_input();
+				}
+				#endif
 				float window_x = 0.0f;
 				float window_y = 0.0f;
 				mobile_touch_window_point(&event.tfinger, &window_x, &window_y);
@@ -1398,6 +1525,14 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				break;
 #endif
 
+			case SDL_TEXTINPUT:
+#if defined(RA_MOBILE_TOUCH)
+				if (MacMobileTextInputActive) {
+					mac_inject_text_event(event.text.text);
+				}
+#endif
+				break;
+
 			case SDL_KEYDOWN:
 			case SDL_KEYUP: {
 				if (event.type == SDL_KEYDOWN && !event.key.repeat &&
@@ -1410,6 +1545,18 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				if (!vk) {
 					break;
 				}
+#if defined(RA_MOBILE_TOUCH)
+				/*
+				**	Android's IME delivers both low-level key events and
+				**	SDL_TEXTINPUT for committed text. Use the text event for
+				**	printable characters so shift state and case survive, and
+				**	ignore the duplicate virtual key events.
+				*/
+				if (MacMobileTextInputActive &&
+						(mac_ime_key_is_text(vk) || mac_ime_key_is_modifier(vk))) {
+					break;
+				}
+#endif
 				MacKeyState[vk & 0xFF] = (event.type == SDL_KEYDOWN) ? 1 : 0;
 				mac_update_modifier_state();
 				mac_queue_message((HWND)(intptr_t)1, event.type == SDL_KEYDOWN ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, 0);
@@ -1544,6 +1691,29 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	SDL_RenderClear(MacRenderer);
 	SDL_RenderCopy(MacRenderer, MacTexture, 0, &destination);
 	SDL_RenderPresent(MacRenderer);
+}
+
+extern "C" void CNC95_MobileStartTextInput(void)
+{
+#if defined(RA_MOBILE_TOUCH)
+	if (MacMobileTextInputActive) {
+		return;
+	}
+	MacMobileTextInputActive = true;
+	mac_mobile_show_text_input();
+#endif
+}
+
+extern "C" void CNC95_MobileStopTextInput(void)
+{
+#if defined(RA_MOBILE_TOUCH)
+	if (!MacMobileTextInputActive) {
+		return;
+	}
+	MacMobileTextInputActive = false;
+	SDL_StopTextInput();
+	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+#endif
 }
 
 extern "C" BOOL MacWin_PeekMessage(MSG *msg, HWND, UINT, UINT, UINT remove)

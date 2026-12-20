@@ -105,6 +105,7 @@ extern "C" {
 	extern char *__nheapbeg;
 }
 bool InMainLoop = false;
+static bool MobileCameraSuspended = false;
 
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(a)	(sizeof(a)/sizeof(a[0]))
@@ -1621,7 +1622,10 @@ bool Main_Loop()
 		PlayerWins = false;
 		PlayerRestarts = false;
 		Map.Help_Text(TXT_NONE);
+		bool previous_camera_suspended = MobileCameraSuspended;
+		MobileCameraSuspended = true;
 		Do_Win();
+		MobileCameraSuspended = previous_camera_suspended;
 	}
 	if (PlayerLoses) {
 
@@ -1635,7 +1639,10 @@ bool Main_Loop()
 		PlayerLoses = false;
 		PlayerRestarts = false;
 		Map.Help_Text(TXT_NONE);
+		bool previous_camera_suspended = MobileCameraSuspended;
+		MobileCameraSuspended = true;
 		Do_Lose();
+		MobileCameraSuspended = previous_camera_suspended;
 	}
 	if (PlayerRestarts) {
 		WWMouse->Erase_Mouse(&HidPage, TRUE);
@@ -1643,7 +1650,10 @@ bool Main_Loop()
 		PlayerLoses = false;
 		PlayerRestarts = false;
 		Map.Help_Text(TXT_NONE);
+		bool previous_camera_suspended = MobileCameraSuspended;
+		MobileCameraSuspended = true;
 		Do_Restart();
+		MobileCameraSuspended = previous_camera_suspended;
 	}
 
 	/*
@@ -4031,7 +4041,7 @@ static bool MobileTouchCameraMode = false;
 
 extern "C" int CNC95_GetTacticalViewport(int *x, int *y, int *w, int *h)
 {
-	if (!InMainLoop || SpecialDialog != SDLG_NONE) {
+	if (!InMainLoop || MobileCameraSuspended || SpecialDialog != SDLG_NONE) {
 		return 0;
 	}
 
@@ -4072,6 +4082,9 @@ extern "C" int CNC95_MobileTouchMode(void)
 */
 extern "C" void CNC95_MobilePanView(float dx, float dy)
 {
+	if (!InMainLoop || MobileCameraSuspended || SpecialDialog != SDLG_NONE) {
+		return;
+	}
 	if (dx == 0.0f && dy == 0.0f) {
 		return;
 	}
@@ -4099,7 +4112,7 @@ extern "C" void CNC95_MobilePanView(float dx, float dy)
 
 extern "C" void CNC95_MobileRequestRedraw(void)
 {
-	if (!InMainLoop || SpecialDialog != SDLG_NONE) {
+	if (!InMainLoop || MobileCameraSuspended || SpecialDialog != SDLG_NONE) {
 		return;
 	}
 	Map.Flag_To_Redraw(false);

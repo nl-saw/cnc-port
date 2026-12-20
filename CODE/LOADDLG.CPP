@@ -44,6 +44,9 @@
 
 #include "function.h"
 #include <io.h>				// for unlink
+#if defined(RA_MOBILE_TOUCH)
+#include	"cnc_mobile_bridge.h"
+#endif
 
 
 /***********************************************************************************************
@@ -304,6 +307,11 @@ int LoadOptionsClass::Process(void)
 	/*
 	**	Main Processing Loop.
 	*/
+	#if defined(RA_MOBILE_TOUCH)
+	if (Style == SAVE) {
+		CNC95_MobileStartTextInput();
+	}
+	#endif
 	bool firsttime = true;
 	bool display = true;
 	bool process = true;
@@ -524,6 +532,11 @@ int LoadOptionsClass::Process(void)
 		}
 	}
 
+	#if defined(RA_MOBILE_TOUCH)
+	if (Style == SAVE) {
+		CNC95_MobileStopTextInput();
+	}
+	#endif
 	Clear_List(&listbtn);
 
 	if (cancel) return(false);

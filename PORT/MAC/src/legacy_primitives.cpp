@@ -57,6 +57,15 @@ extern "C" void strtrim(char *buffer)
 }
 void *Get_Shape_Header_Data(void *ptr);
 
+extern "C" void CNC95_MobileInjectKey(unsigned int vk, int shift)
+{
+	unsigned short key = (unsigned short)(vk & 0xFF);
+	if (shift) {
+		key |= WWKEY_SHIFT_BIT;
+	}
+	Kbd.Put(key);
+}
+
 int Check_Key_Num(void) { return Kbd.Check(); }
 int Get_Key_Num(void) { return Kbd.Get(); }
 int Check_Key(void) { return Kbd.Check() != 0; }
@@ -1640,7 +1649,40 @@ void Set_More_Off(void)
 char *Extract_String(void const *data, int string)
 {
 	if (!data || string < 0) return 0;
+
+	/*
+	**	The English CONQUER.ENG shipped with the base GDI/Nod C&C Gold discs
+	**	contains 742 strings, while the game code also references the map
+	**	selection and bonus-mission strings at IDs 742-754. Those out-of-range
+	**	lookups used to read past the string table and crash in Map_Selection.
+	**	Fall back to the original English text when the bundled table is short;
+	**	a newer/patched CONQUER.ENG is still used when it contains these IDs.
+	*/
+	static char const *const missing_system_strings[] = {
+		"READING IMAGE DATA",
+		"ANALYZING",
+		"ENHANCING IMAGE DATA",
+		"ISOLATING OPERATIONAL THEATER",
+		"ESTABLISHING TRADITIONAL BOUNDARIES",
+		"FOR VISUAL REFERENCE",
+		"ENHANCING IMAGE",
+		"Bonus Missions",
+		"Bonus Mission 1",
+		"Bonus Mission 2",
+		"Bonus Mission 3",
+		"Bonus Mission 4",
+		"Bonus Mission 5"
+	};
 	unsigned short const *offsets = (unsigned short const *)data;
+	unsigned int table_count = (unsigned int)offsets[0] / 2U;
+	if ((unsigned int)string >= table_count) {
+		unsigned int missing_index = (unsigned int)(string - 742);
+		if (string >= 742 &&
+				missing_index < sizeof(missing_system_strings) / sizeof(missing_system_strings[0])) {
+			return (char *)missing_system_strings[missing_index];
+		}
+		return (char *)"";
+	}
 	return ((char *)data) + offsets[string];
 }
 

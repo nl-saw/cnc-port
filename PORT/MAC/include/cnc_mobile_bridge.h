@@ -30,6 +30,19 @@ void CNC95_MobilePanView(float dx, float dy);
 */
 void CNC95_MobileRequestRedraw(void);
 
+/*
+**	Show/hide the platform's on-screen keyboard while the game is waiting for
+**	a text field (hall-of-fame name, save-game description, etc.).
+*/
+void CNC95_MobileStartTextInput(void);
+void CNC95_MobileStopTextInput(void);
+
+/*
+**	Insert a key, with optional shift state, into the game's keyboard queue.
+**	Used for characters committed by the on-screen keyboard.
+*/
+void CNC95_MobileInjectKey(unsigned int vk, int shift);
+
 #ifdef __cplusplus
 }
 #endif

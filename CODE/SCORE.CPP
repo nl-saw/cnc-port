@@ -49,6 +49,9 @@
 
 #include	"function.h"
 #include  "textblit.h"
+#if defined(RA_MOBILE_TOUCH)
+#include	"cnc_mobile_bridge.h"
+#endif
 #define SCORETEXT_X		184
 #define SCORETEXT_Y		8
 #define CASUALTY_Y		88
@@ -1534,6 +1537,10 @@ void ScoreClass::Input_Name(char str[], int xpos, int ypos, char const pal[])
 
 	void const * keystrok = MixFileClass::Retrieve("KEYSTROK.AUD");
 
+	#if defined(RA_MOBILE_TOUCH)
+	CNC95_MobileStartTextInput();
+	#endif
+
 	/*
 	** Ready the hidpage so it can restore background under zoomed letters
 	*/
@@ -1578,7 +1585,7 @@ void ScoreClass::Input_Name(char str[], int xpos, int ypos, char const pal[])
 				}
 
 			} else if (key!=KA_RETURN) {				//else if (key != KN_RETURN && key!=KN_KEYPAD_RETURN) {
-				ascii = key;					//ascii = KN_To_KA(key);
+				ascii = KN_To_KA(key);
 				if (ascii >= 'a' && ascii <= 'z') ascii -= ('a' - 'A');
 //if (ascii >='A' && ascii<='Z' || ascii == ' ') {
 if ( (ascii >= '!' && ascii <= KA_TILDA) || ascii == ' ') {
@@ -1598,6 +1605,10 @@ if ( (ascii >= '!' && ascii <= KA_TILDA) || ascii == ' ') {
 			}
 		}
 	} while(key!=KA_RETURN);							//	} while(key != KN_RETURN && key!=KN_KEYPAD_RETURN);
+
+	#if defined(RA_MOBILE_TOUCH)
+	CNC95_MobileStopTextInput();
+	#endif
 }
 
 
@@ -2315,4 +2326,3 @@ static long CCWrite_Row(CCFileClass &lbmhandle, unsigned char *buffer)
 	return(chunksize);
 }
 #endif
-
