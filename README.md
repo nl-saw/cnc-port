@@ -10,6 +10,21 @@
 [![Source-only](https://img.shields.io/badge/source--only-no%20game%20data-lightgrey)](#game-data)
 [![License](https://img.shields.io/badge/license-GPLv3%20with%20additional%20terms-blue)](#license-and-notice)
 
+## Android Fixes
+
+> These Android fixes have been tested on Android only. The iOS build has not been tested.
+
+- Fixed the intermittent Android startup deadlock by initializing recursive critical-section mutexes consistently.
+- Fixed movie audio on Android by routing it through the shared SDL audio stream instead of opening a second device.
+- Fixed ARM64 behavior for movement, reinforcements, hovercraft, and fog-of-war shadows by building the legacy engine as signed-char.
+- Added an Android touch camera: edge panning with selection clamping, two-finger pan/zoom, zoomed views reaching map edges, smooth pan batching, and a zoom deadband.
+- Fixed mobile camera rendering during zoom/pan and kept the sidebar/HUD unscaled.
+- Fixed selection gesture conflicts by stopping edge panning during selection drags and ignoring extra fingers until the drag ends.
+- Suspended the mobile camera while win/lose/restart dialogs are active.
+- Added Android IME text entry for hall-of-fame names and save descriptions, including re-showing the keyboard when an active prompt is tapped.
+- Added fallback text for missing map-selection and bonus-mission strings when the loaded `CONQUER.ENG` is shorter than expected.
+- Moved tactical zoom scaling to the GPU and cached palette conversion/texture uploads for unchanged frames, reducing CPU work without changing game timing or logic.
+
 `cnc-port` lets you play Command & Conquer (1995) on a modern Mac. Android and iOS debug builds are available for local development and testing, with SDL2 providing the platform layer.
 
 ![Command & Conquer running natively in a macOS window](docs/images/cnc-port-macos-window.png)
