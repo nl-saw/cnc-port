@@ -3,7 +3,7 @@
 **Native macOS, Android, and iOS source port of Command & Conquer: Tiberian Dawn.**
 
 [![macOS](https://img.shields.io/badge/macOS-native-111111?logo=apple&logoColor=white)](#quick-start)
-[![Android](https://img.shields.io/badge/Android-debug%20APK-3ddc84?logo=android&logoColor=white)](#android-debug-apk)
+[![Android](https://img.shields.io/badge/Android-debug%20%2B%20release%20APK-3ddc84?logo=android&logoColor=white)](#android-debug-apk)
 [![iOS](https://img.shields.io/badge/iOS-debug%20app-111111?logo=apple&logoColor=white)](#ios-debug-app)
 [![Build](https://img.shields.io/badge/build-CMake%20%2B%20Ninja-064f8c)](#build-from-source)
 [![Runtime](https://img.shields.io/badge/runtime-SDL2-cc3333)](#current-status)
@@ -24,8 +24,9 @@
 - Added Android IME text entry for hall-of-fame names and save descriptions, including re-showing the keyboard when an active prompt is tapped.
 - Added fallback text for missing map-selection and bonus-mission strings when the loaded `CONQUER.ENG` is shorter than expected.
 - Moved tactical zoom scaling to the GPU and cached palette conversion/texture uploads for unchanged frames, reducing CPU work without changing game timing or logic.
+- Android now builds a working release APK for arm64-v8a and x86_64, currently signed with the debug key for local testing.
 
-`cnc-port` lets you play Command & Conquer (1995) on a modern Mac. Android and iOS debug builds are available for local development and testing, with SDL2 providing the platform layer.
+`cnc-port` lets you play Command & Conquer (1995) on a modern Mac. Android debug and release builds, and iOS debug builds, are available for local development and testing, with SDL2 providing the platform layer.
 
 ![Command & Conquer running natively in a macOS window](docs/images/cnc-port-macos-window.png)
 
@@ -43,10 +44,11 @@ It is an unofficial source port based on the source code Electronic Arts release
 | --- | --- | --- |
 | :white_check_mark: | macOS on Apple Silicon | Builds and runs with CMake/Ninja. The title menu and tactical game have been exercised. |
 | :white_check_mark: | Android debug APK | Builds a local landscape arm64-v8a APK. |
+| :white_check_mark: | Android release APK | Builds locally for arm64-v8a and x86_64. Signed with the debug key for local testing; not a store-ready release. |
 | :white_check_mark: | iOS debug app | Builds a landscape simulator app, which installs and launches. Signed device builds are supported. |
 | :white_check_mark: | Core game presentation | Local C&C Gold data, movies, menus, rendering, keyboard, mouse, and touch input are wired up. |
 | :construction: | Campaign and save/load validation | Later missions, saves, unusual menus, and physical mobile devices still need wider testing. |
-| :x: | Release packages | No distributable macOS app, Android release APK, or iOS release build yet. |
+| :x: | Release packages | No distributable macOS app or iOS release build yet. |
 | :x: | Online/network multiplayer | Not part of the current milestone. |
 
 ## Quick Start
