@@ -1637,6 +1637,7 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 		MacFramePixels = needed;
 	}
 
+#if defined(RA_MOBILE_TOUCH)
 	bool apply_zoom = false;
 	int map_x = 0;
 	int map_y = 0;
@@ -1646,7 +1647,6 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	int crop_y = 0;
 	int crop_w = 0;
 	int crop_h = 0;
-#if defined(RA_MOBILE_TOUCH)
 	apply_zoom = width == MacWidth && height == MacHeight &&
 		MacTacticalZoom > MOBILE_CAMERA_MIN_ZOOM + 0.0001f;
 	if (apply_zoom && !mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h)) {
@@ -1658,22 +1658,10 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 #endif
 
 	for (int y = 0; y < height; ++y) {
-		bool mapped_row = apply_zoom && y >= map_y && y < map_y + map_h;
-		int source_y = y;
-		if (mapped_row) {
-			source_y = crop_y + (int)((long long)(y - map_y) * crop_h / map_h);
-		}
-		unsigned char const *src = pixels + (source_y * pitch);
-		unsigned char const *src_row = pixels + (y * pitch);
+		unsigned char const *src = pixels + (y * pitch);
 		uint32_t *dst = MacFrame + (y * width);
 		for (int x = 0; x < width; ++x) {
-			int source_x = x;
-			if (mapped_row && x >= map_x && x < map_x + map_w) {
-				source_x = crop_x + (int)((long long)(x - map_x) * crop_w / map_w);
-				dst[x] = MacPalette[src[source_x]];
-			} else {
-				dst[x] = MacPalette[src_row[source_x]];
-			}
+			dst[x] = MacPalette[src[x]];
 		}
 	}
 
@@ -1690,6 +1678,31 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	SDL_SetRenderDrawColor(MacRenderer, 0, 0, 0, 255);
 	SDL_RenderClear(MacRenderer);
 	SDL_RenderCopy(MacRenderer, MacTexture, 0, &destination);
+#if defined(RA_MOBILE_TOUCH)
+	/*
+	**	The full frame is already on the GPU. Draw the zoomed tactical crop as
+	**	one GPU-scaled overlay instead of remapping pixels on the CPU.
+	*/
+	if (apply_zoom &&
+			map_x >= 0 && map_y >= 0 && map_w > 0 && map_h > 0 &&
+			map_x + map_w <= width && map_y + map_h <= height &&
+			crop_x >= 0 && crop_y >= 0 && crop_w > 0 && crop_h > 0 &&
+			crop_x + crop_w <= width && crop_y + crop_h <= height) {
+		SDL_Rect source;
+		source.x = crop_x;
+		source.y = crop_y;
+		source.w = crop_w;
+		source.h = crop_h;
+		SDL_FRect map_destination;
+		map_destination.x = destination.x +
+			(float)map_x * (float)destination.w / (float)width;
+		map_destination.y = destination.y +
+			(float)map_y * (float)destination.h / (float)height;
+		map_destination.w = (float)map_w * (float)destination.w / (float)width;
+		map_destination.h = (float)map_h * (float)destination.h / (float)height;
+		SDL_RenderCopyF(MacRenderer, MacTexture, &source, &map_destination);
+	}
+#endif
 	SDL_RenderPresent(MacRenderer);
 }
 
