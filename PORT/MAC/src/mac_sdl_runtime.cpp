@@ -823,6 +823,9 @@ static void mobile_camera_apply_view_pan(float dx, float dy)
 	MacZoomOffsetX = target_x;
 	MacZoomOffsetY = target_y;
 
+	if (target_x != old_x || target_y != old_y || remaining_x != 0.0f || remaining_y != 0.0f) {
+		CNC95_MobileRequestRedraw();
+	}
 	if (remaining_x != 0.0f || remaining_y != 0.0f) {
 		CNC95_MobilePanView(remaining_x, remaining_y);
 	}
@@ -928,6 +931,7 @@ static void mobile_camera_apply_pinch(void)
 
 	float old_offset_x = MacZoomOffsetX;
 	float old_offset_y = MacZoomOffsetY;
+	bool zoom_changed = next_zoom != MacTacticalZoom;
 	MacTacticalZoom = next_zoom;
 
 	/*
@@ -944,6 +948,9 @@ static void mobile_camera_apply_pinch(void)
 	float recenter_y = old_offset_y - MacZoomOffsetY;
 	if (recenter_x != 0.0f || recenter_y != 0.0f) {
 		CNC95_MobilePanView(recenter_x, recenter_y);
+	}
+	if (zoom_changed || recenter_x != 0.0f || recenter_y != 0.0f) {
+		CNC95_MobileRequestRedraw();
 	}
 
 	MobileCameraLastMidX = mid_x;
@@ -983,6 +990,14 @@ static void mobile_camera_update_edge_pan(float seconds)
 	if (!MobileCameraCameraOnly && !MobileCameraPrimaryStartedInMap) {
 		return;
 	}
+	/*
+	**	Once a one-finger drag has become a selection box, do not also run
+	**	the edge camera. The two gestures fight over the same drag and cause
+	**	constant map redraws while the rubber band is active.
+	*/
+	if (!MobileCameraCameraOnly && MobileTouch.primary_active && MobileTouch.left_down) {
+		return;
+	}
 
 	MobileCameraFinger *finger = mobile_camera_single_finger();
 	if (!finger) {
@@ -1014,12 +1029,9 @@ static void mobile_camera_update_edge_pan(float seconds)
 		edge_y /= length;
 	}
 
-	bool dragging = !MobileCameraCameraOnly && MobileTouch.primary_active && MobileTouch.left_down;
-	if (!dragging) {
-		unsigned long elapsed = (unsigned long)mac_now_ms() - finger->down_ms;
-		if (elapsed < MOBILE_CAMERA_EDGE_DELAY_MS) {
-			return;
-		}
+	unsigned long edge_elapsed = (unsigned long)mac_now_ms() - finger->down_ms;
+	if (edge_elapsed < MOBILE_CAMERA_EDGE_DELAY_MS) {
+		return;
 	}
 
 	if (!MobileCameraCameraOnly) {
@@ -1039,8 +1051,8 @@ static void mobile_camera_update(void)
 	}
 	Uint32 elapsed = now - MobileCameraLastUpdate;
 	MobileCameraLastUpdate = now;
-	if (elapsed > 60) {
-		elapsed = 60;
+	if (elapsed > 250) {
+		elapsed = 250;
 	}
 	if (elapsed > 0) {
 		mobile_camera_update_edge_pan((float)elapsed / 1000.0f);
@@ -1278,6 +1290,13 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				int started_in_map = map_active && x >= map_x && x < map_x + map_w &&
 					y >= map_y && y < map_y + map_h;
 				bool first_finger = MobileCameraFingerCount == 0;
+				/*
+				**	While a one-finger drag is selecting, additional fingers
+				**	must not turn it into a pinch or cancel the rubber band.
+				*/
+				if (!first_finger && MobileTouch.primary_active && MobileTouch.left_down) {
+					break;
+				}
 				MobileCameraFinger *finger = mobile_camera_add_finger((long long)event.tfinger.fingerId,
 					window_x, window_y, (unsigned long)mac_now_ms(), started_in_map);
 				if (!finger) {
@@ -1498,13 +1517,16 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 			source_y = crop_y + (int)((long long)(y - map_y) * crop_h / map_h);
 		}
 		unsigned char const *src = pixels + (source_y * pitch);
+		unsigned char const *src_row = pixels + (y * pitch);
 		uint32_t *dst = MacFrame + (y * width);
 		for (int x = 0; x < width; ++x) {
 			int source_x = x;
 			if (mapped_row && x >= map_x && x < map_x + map_w) {
 				source_x = crop_x + (int)((long long)(x - map_x) * crop_w / map_w);
+				dst[x] = MacPalette[src[source_x]];
+			} else {
+				dst[x] = MacPalette[src_row[source_x]];
 			}
-			dst[x] = MacPalette[src[source_x]];
 		}
 	}
 

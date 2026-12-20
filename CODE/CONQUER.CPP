@@ -4095,3 +4095,12 @@ extern "C" void CNC95_MobilePanView(float dx, float dy)
 
 	Map.Scroll_Map(facing, distance, true);
 }
+
+
+extern "C" void CNC95_MobileRequestRedraw(void)
+{
+	if (!InMainLoop || SpecialDialog != SDLG_NONE) {
+		return;
+	}
+	Map.Flag_To_Redraw(false);
+}

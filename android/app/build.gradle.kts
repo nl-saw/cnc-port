@@ -19,8 +19,8 @@ android {
         applicationId = "com.cncport.cnc"
         minSdk = 23
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 7
+        versionName = "0.7"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

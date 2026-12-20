@@ -24,6 +24,12 @@ int CNC95_MobileTouchMode(void);
 */
 void CNC95_MobilePanView(float dx, float dy);
 
+/*
+**	Ask the game to present the current frame even if only the port-side zoom
+**	crop/scale changed and no legacy map redraw was flagged.
+*/
+void CNC95_MobileRequestRedraw(void);
+
 #ifdef __cplusplus
 }
 #endif
