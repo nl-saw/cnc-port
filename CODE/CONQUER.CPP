@@ -62,10 +62,12 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include	"function.h"
+#include	"cnc_mobile_bridge.h"
 #include  "tcpip.h"
 #include	<stdlib.h>
 #include	<stdio.h>
 #include	<string.h>
+#include	<math.h>
 #include	<direct.h>
 #include	<fcntl.h>
 #include	<io.h>
@@ -4017,4 +4019,79 @@ void const * Hires_Retrieve(char *name)
 int Get_Resolution_Factor(void)
 {
 	return ((SeenBuff.Get_Width() == 320) ? 0 : 1);
+}
+
+
+/*
+**	Mobile bridge used by the SDL touch-camera. InMainLoop is true only while
+**	an actual mission is running; the sidebar may be hidden or may not have
+**	activated yet, so it must not be part of this test.
+*/
+static bool MobileTouchCameraMode = false;
+
+extern "C" int CNC95_GetTacticalViewport(int *x, int *y, int *w, int *h)
+{
+	if (!InMainLoop || SpecialDialog != SDLG_NONE) {
+		return 0;
+	}
+
+	int left = Map.TacPixelX;
+	int top = Map.TacPixelY;
+	int width = Lepton_To_Pixel(Map.TacLeptonWidth);
+	int height = Lepton_To_Pixel(Map.TacLeptonHeight);
+	if (width <= 0 || height <= 0 || left < 0 || top < 0 ||
+			left + width > SeenBuff.Get_Width() ||
+			top + height > SeenBuff.Get_Height()) {
+		return 0;
+	}
+
+	if (x) *x = left;
+	if (y) *y = top;
+	if (w) *w = width;
+	if (h) *h = height;
+	return 1;
+}
+
+
+extern "C" void CNC95_SetMobileTouchMode(int enabled)
+{
+	MobileTouchCameraMode = enabled != 0;
+}
+
+
+extern "C" int CNC95_MobileTouchMode(void)
+{
+	return MobileTouchCameraMode ? 1 : 0;
+}
+
+
+/*
+**	Direct camera move for touch panning. dx/dy are view displacements in
+**	native game pixels (positive is east/south). The engine still performs
+**	the final map-boundary clipping and redraw flagging.
+*/
+extern "C" void CNC95_MobilePanView(float dx, float dy)
+{
+	if (dx == 0.0f && dy == 0.0f) {
+		return;
+	}
+
+	double magnitude = sqrt((double)dx * (double)dx + (double)dy * (double)dy);
+	if (magnitude <= 0.0) {
+		return;
+	}
+
+	int scaled_x = (int)(dx * 256.0f);
+	int scaled_y = (int)(dy * 256.0f);
+	if (scaled_x == 0 && scaled_y == 0) {
+		return;
+	}
+
+	DirType facing = Desired_Facing256(0, 0, scaled_x, scaled_y);
+	int distance = (int)(magnitude * ((double)ICON_LEPTON_W / (double)ICON_PIXEL_W) + 0.5);
+	if (distance < 1) {
+		return;
+	}
+
+	Map.Scroll_Map(facing, distance, true);
 }

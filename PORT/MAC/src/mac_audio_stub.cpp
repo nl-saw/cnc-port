@@ -8,6 +8,8 @@
 #include <string.h>
 #include <vector>
 
+#include "../include/mac_sdl_runtime.h"
+
 void (*Audio_Focus_Loss_Function)(void) = 0;
 
 extern SFX_Type SoundType;
@@ -39,12 +41,33 @@ struct PlayingSample {
 	int channels;
 };
 
+struct MovieAudioStream {
+	MovieAudioStream(void) :
+		open(false),
+		paused(false),
+		rate(0),
+		channels(0),
+		bits(0),
+		read_frame(0.0)
+	{
+	}
+
+	bool open;
+	bool paused;
+	int rate;
+	int channels;
+	int bits;
+	std::vector<short> pcm;
+	double read_frame;
+};
+
 static SDL_AudioDeviceID AudioDevice = 0;
 static int AudioRate = 22050;
 static int SoundVolume = 255;
 static int ScoreVolume = 255;
 static bool AudioReady = false;
 static PlayingSample Samples[kMaxSamples];
+static MovieAudioStream MovieStream;
 
 static int clamp_int(int value, int low, int high)
 {
@@ -77,6 +100,20 @@ static unsigned long read_le32(unsigned char const *ptr)
 		((unsigned long)ptr[1] << 8) |
 		((unsigned long)ptr[2] << 16) |
 		((unsigned long)ptr[3] << 24);
+}
+
+static void movie_audio_clear_locked(void)
+{
+	MovieStream.pcm.clear();
+	MovieStream.read_frame = 0.0;
+}
+
+static short movie_sample_from_bytes(unsigned char const *data, int bits)
+{
+	if (bits == 8) {
+		return (short)(((int)data[0] - 128) << 8);
+	}
+	return (short)read_le16(data);
 }
 
 static void reset_sample(PlayingSample &sample)
@@ -344,6 +381,61 @@ static int free_handle_for_priority(int priority)
 	return -1;
 }
 
+static void mix_movie_audio_locked(short *out, int frames)
+{
+	if (!MovieStream.open || MovieStream.paused || MovieStream.pcm.empty()) {
+		return;
+	}
+	if (MovieStream.rate <= 0 || AudioRate <= 0) {
+		return;
+	}
+
+	double step = (double)MovieStream.rate / (double)AudioRate;
+	if (step <= 0.0) {
+		step = 1.0;
+	}
+
+	for (int frame = 0; frame < frames; ++frame) {
+		size_t total_frames = MovieStream.pcm.size() / 2;
+		if (total_frames == 0 || MovieStream.read_frame >= (double)total_frames) {
+			movie_audio_clear_locked();
+			break;
+		}
+
+		size_t index = (size_t)MovieStream.read_frame;
+		double fraction = MovieStream.read_frame - (double)index;
+		short left = MovieStream.pcm[index * 2];
+		short right = MovieStream.pcm[index * 2 + 1];
+		if (fraction > 0.0 && index + 1 < total_frames) {
+			double inverse = 1.0 - fraction;
+			left = (short)((double)left * inverse + (double)MovieStream.pcm[(index + 1) * 2] * fraction);
+			right = (short)((double)right * inverse + (double)MovieStream.pcm[(index + 1) * 2 + 1] * fraction);
+		}
+
+		int out_index = frame * 2;
+		out[out_index] = clamp_s16((long long)out[out_index] + left);
+		out[out_index + 1] = clamp_s16((long long)out[out_index + 1] + right);
+		MovieStream.read_frame += step;
+	}
+
+	if (MovieStream.pcm.empty()) {
+		return;
+	}
+
+	size_t total_frames = MovieStream.pcm.size() / 2;
+	if (MovieStream.read_frame >= (double)total_frames) {
+		movie_audio_clear_locked();
+	} else if (MovieStream.read_frame >= 4096.0) {
+		size_t consumed = (size_t)MovieStream.read_frame;
+		if (consumed > 0 && consumed <= total_frames) {
+			MovieStream.pcm.erase(
+				MovieStream.pcm.begin(),
+				MovieStream.pcm.begin() + (std::vector<short>::difference_type)(consumed * 2));
+			MovieStream.read_frame -= (double)consumed;
+		}
+	}
+}
+
 static void mix_audio(void *, Uint8 *stream, int len)
 {
 	memset(stream, 0, (size_t)len);
@@ -391,8 +483,95 @@ static void mix_audio(void *, Uint8 *stream, int len)
 			sample.position += sample.step;
 		}
 	}
+
+	mix_movie_audio_locked(out, frames);
 }
 
+}
+
+bool MacAudio_MovieOpen(int rate, int channels, int bits)
+{
+	if (!AudioReady || !AudioDevice) {
+		return false;
+	}
+
+	SDL_LockAudioDevice(AudioDevice);
+	MovieStream.open = true;
+	MovieStream.paused = false;
+	MovieStream.rate = rate > 0 ? rate : AudioRate;
+	MovieStream.channels = channels == 2 ? 2 : 1;
+	MovieStream.bits = bits == 8 ? 8 : 16;
+	movie_audio_clear_locked();
+	SDL_UnlockAudioDevice(AudioDevice);
+	return true;
+}
+
+void MacAudio_MovieQueue(unsigned char const *data, unsigned long size)
+{
+	if (!data || size == 0 || !AudioDevice) {
+		return;
+	}
+
+	SDL_LockAudioDevice(AudioDevice);
+	if (MovieStream.open) {
+		int channels = MovieStream.channels;
+		int sample_bytes = MovieStream.bits == 8 ? 1 : 2;
+		size_t frame_bytes = (size_t)channels * (size_t)sample_bytes;
+		if (frame_bytes > 0) {
+			size_t frames = (size_t)size / frame_bytes;
+			if (frames > 0) {
+				MovieStream.pcm.reserve(MovieStream.pcm.size() + frames * 2);
+				unsigned char const *ptr = data;
+				for (size_t frame = 0; frame < frames; ++frame) {
+					short left = movie_sample_from_bytes(ptr, MovieStream.bits);
+					ptr += sample_bytes;
+					short right = left;
+					if (channels == 2) {
+						right = movie_sample_from_bytes(ptr, MovieStream.bits);
+						ptr += sample_bytes;
+					}
+					MovieStream.pcm.push_back(left);
+					MovieStream.pcm.push_back(right);
+				}
+			}
+		}
+	}
+	SDL_UnlockAudioDevice(AudioDevice);
+}
+
+void MacAudio_MovieClose(void)
+{
+	if (!AudioDevice) {
+		return;
+	}
+
+	SDL_LockAudioDevice(AudioDevice);
+	MovieStream.open = false;
+	MovieStream.paused = false;
+	movie_audio_clear_locked();
+	SDL_UnlockAudioDevice(AudioDevice);
+}
+
+void MacAudio_MovieFlush(void)
+{
+	if (!AudioDevice) {
+		return;
+	}
+
+	SDL_LockAudioDevice(AudioDevice);
+	movie_audio_clear_locked();
+	SDL_UnlockAudioDevice(AudioDevice);
+}
+
+void MacAudio_MoviePause(bool paused)
+{
+	if (!AudioDevice) {
+		return;
+	}
+
+	SDL_LockAudioDevice(AudioDevice);
+	MovieStream.paused = paused;
+	SDL_UnlockAudioDevice(AudioDevice);
 }
 
 int File_Stream_Sample(char const *filename, BOOL real_time_start)
@@ -516,6 +695,9 @@ void Sound_End(void)
 	if (AudioDevice) {
 		SDL_LockAudioDevice(AudioDevice);
 		for (int id = 0; id < kMaxSamples; ++id) reset_sample(Samples[id]);
+		MovieStream.open = false;
+		MovieStream.paused = false;
+		movie_audio_clear_locked();
 		AudioReady = false;
 		SDL_UnlockAudioDevice(AudioDevice);
 		SDL_CloseAudioDevice(AudioDevice);

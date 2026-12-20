@@ -156,6 +156,10 @@ assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "SDL_FINGERDOWN"
 assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "SDL_MULTIGESTURE"
 assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "MobilePan_IgnoreMultiGestureCenter"
 assert_file_not_contains PORT/MAC/src/mac_sdl_runtime.cpp "mobile_emit_pan(event.mgesture.x, event.mgesture.y)"
+assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "CNC95_MobilePanView"
+assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "MOBILE_CAMERA_EDGE_ZONE"
+assert_file_contains CODE/SCROLL.CPP "CNC95_MobileTouchMode"
+assert_file_contains cmake/cnc95_common.cmake "-fsigned-char"
 assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "RA_MOBILE_TOUCH"
 assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "MobileTouchGesture"
 assert_file_contains PORT/MAC/src/mac_sdl_runtime.cpp "MobilePointerDragCandidate"
@@ -372,6 +376,10 @@ trap 'rm -rf "$tmpdir"' EXIT
 "${CXX:-c++}" -std=gnu++98 -I"$ROOT_DIR/PORT/MAC/include" \
   "$ROOT_DIR/tests/mobile_pan_test.cpp" -o "$tmpdir/mobile_pan_test"
 "$tmpdir/mobile_pan_test"
+
+"${CXX:-c++}" -std=gnu++98 -I"$ROOT_DIR/PORT/MAC/include" \
+  "$ROOT_DIR/tests/mobile_camera_test.cpp" -o "$tmpdir/mobile_camera_test"
+"$tmpdir/mobile_camera_test"
 
 "${CXX:-c++}" -std=gnu++98 -I"$ROOT_DIR/PORT/MAC/include" \
   "$ROOT_DIR/tests/mobile_key_message_test.cpp" -o "$tmpdir/mobile_key_message_test"

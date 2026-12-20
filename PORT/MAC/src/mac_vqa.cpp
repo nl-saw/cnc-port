@@ -70,7 +70,7 @@ struct MacVQAADPCMChannel {
 };
 
 struct MacVQAState {
-	MacVQAState(void) : handle(0), handler(0), io_cookie(0), open(false), file_pos(0), form_end(0), palette_size(0), current_frame(0), stop_frame(0), partial_count(0), partial_compressed(false), audio_device(0), audio_open(false), audio_rate(0), audio_channels(0), audio_bits(0), next(0)
+	MacVQAState(void) : handle(0), handler(0), io_cookie(0), open(false), file_pos(0), form_end(0), palette_size(0), current_frame(0), stop_frame(0), partial_count(0), partial_compressed(false), audio_open(false), audio_started(false), audio_rate(0), audio_channels(0), audio_bits(0), next(0)
 	{
 		memset(&config, 0, sizeof(config));
 		memset(&header, 0, sizeof(header));
@@ -96,8 +96,8 @@ struct MacVQAState {
 	long stop_frame;
 	long partial_count;
 	bool partial_compressed;
-	SDL_AudioDeviceID audio_device;
 	bool audio_open;
+	bool audio_started;
 	int audio_rate;
 	int audio_channels;
 	int audio_bits;
@@ -314,6 +314,8 @@ static void vqa_reset_runtime(MacVQAState *state)
 	state->stop_frame = 0;
 	state->partial_count = 0;
 	state->partial_compressed = false;
+	state->audio_open = false;
+	state->audio_started = false;
 	state->audio_rate = 0;
 	state->audio_channels = 0;
 	state->audio_bits = 0;
@@ -391,14 +393,23 @@ static bool vqa_audio_format(MacVQAState *state, int *rate, int *channels, int *
 	return true;
 }
 
-static void vqa_close_audio(MacVQAState *state)
+static void vqa_stop_audio(MacVQAState *state)
 {
-	if (!state || !state->audio_device) {
+	if (!state) {
 		return;
 	}
-	SDL_ClearQueuedAudio(state->audio_device);
-	SDL_CloseAudioDevice(state->audio_device);
-	state->audio_device = 0;
+	if (state->audio_started) {
+		MacAudio_MovieClose();
+		state->audio_started = false;
+	}
+}
+
+static void vqa_close_audio(MacVQAState *state)
+{
+	if (!state) {
+		return;
+	}
+	vqa_stop_audio(state);
 	state->audio_open = false;
 	state->audio_rate = 0;
 	state->audio_channels = 0;
@@ -420,31 +431,12 @@ static bool vqa_open_audio(MacVQAState *state)
 	if (!vqa_audio_format(state, &rate, &channels, &bits)) {
 		return false;
 	}
-	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-		return false;
-	}
-
-	SDL_AudioSpec desired;
-	SDL_AudioSpec obtained;
-	memset(&desired, 0, sizeof(desired));
-	memset(&obtained, 0, sizeof(obtained));
-	desired.freq = rate;
-	desired.format = bits == 16 ? AUDIO_S16LSB : AUDIO_U8;
-	desired.channels = (Uint8)channels;
-	desired.samples = 2048;
-	desired.callback = 0;
-
-	state->audio_device = SDL_OpenAudioDevice(0, 0, &desired, &obtained, 0);
-	if (!state->audio_device) {
-		return false;
-	}
-
 	state->audio_open = true;
-	state->audio_rate = obtained.freq;
-	state->audio_channels = obtained.channels;
+	state->audio_started = false;
+	state->audio_rate = rate;
+	state->audio_channels = channels;
 	state->audio_bits = bits;
 	vqa_reset_adpcm(state);
-	SDL_PauseAudioDevice(state->audio_device, MacVQAAudioPaused ? 1 : 0);
 	return true;
 }
 
@@ -531,12 +523,11 @@ static bool vqa_decode_snd2(MacVQAState *state, unsigned char const *source, uns
 
 static void vqa_queue_audio(MacVQAState *state, std::vector<unsigned char> const &decoded)
 {
-	if (!state || !state->audio_open || !state->audio_device || decoded.empty()) {
+	if (!state || !state->audio_started || decoded.empty()) {
 		return;
 	}
-	if (SDL_QueueAudio(state->audio_device, &decoded[0], (Uint32)decoded.size()) == 0) {
-		state->stats.samples_played += (unsigned long)decoded.size();
-	}
+	MacAudio_MovieQueue(&decoded[0], (unsigned long)decoded.size());
+	state->stats.samples_played += (unsigned long)decoded.size();
 }
 
 static bool vqa_load_audio_raw(MacVQAState *state, MacVQAChunk const &chunk)
@@ -548,7 +539,7 @@ static bool vqa_load_audio_raw(MacVQAState *state, MacVQAChunk const &chunk)
 	if (!vqa_read_chunk_data(state, chunk, data)) {
 		return false;
 	}
-	if (state->audio_open) {
+	if (state->audio_started) {
 		vqa_queue_audio(state, data);
 	}
 	return true;
@@ -564,7 +555,7 @@ static bool vqa_load_audio_snd2(MacVQAState *state, MacVQAChunk const &chunk)
 	if (!vqa_read_chunk_data(state, chunk, data)) {
 		return false;
 	}
-	if (!state->audio_open) {
+	if (!state->audio_started) {
 		return true;
 	}
 
@@ -940,8 +931,8 @@ void VQA_Reset(VQAHandle *handle)
 	if (state) {
 		state->current_frame = 0;
 		vqa_reset_adpcm(state);
-		if (state->audio_device) {
-			SDL_ClearQueuedAudio(state->audio_device);
+		if (state->audio_started) {
+			MacAudio_MovieFlush();
 		}
 	}
 }
@@ -1100,12 +1091,22 @@ long VQA_Play(VQAHandle *handle, long mode)
 		return VQAERR_EOF;
 	}
 
+	if (state->audio_open && vqa_audio_requested(state) && !state->audio_started) {
+		if (MacAudio_MovieOpen(state->audio_rate, state->audio_channels, state->audio_bits)) {
+			state->audio_started = true;
+			MacAudio_MoviePause(MacVQAAudioPaused);
+		} else {
+			state->config.OptionFlags &= ~VQAOPTF_AUDIO;
+		}
+	}
+
 	DWORD start_time = timeGetTime();
 	state->stats.start_time = (long)start_time;
 	long end_frame = std::min(state->stop_frame, (long)state->frame_offsets.size());
 
 	do {
 		if (state->current_frame >= end_frame || MacSDL_QuitRequested()) {
+			vqa_stop_audio(state);
 			state->stats.end_time = (long)timeGetTime();
 			return VQAERR_EOF;
 		}
@@ -1120,6 +1121,7 @@ long VQA_Play(VQAHandle *handle, long mode)
 		bool have_pointers = false;
 		bool palette_changed = false;
 		if (!vqa_process_frame_range(state, frame_start, frame_end, &have_pointers, &palette_changed)) {
+			vqa_stop_audio(state);
 			state->stats.end_time = (long)timeGetTime();
 			return VQAERR_READ;
 		}
@@ -1135,12 +1137,14 @@ long VQA_Play(VQAHandle *handle, long mode)
 
 		state->current_frame++;
 		if (callback_stop) {
+			vqa_stop_audio(state);
 			state->stats.end_time = (long)timeGetTime();
 			return VQAERR_EOF;
 		}
 		vqa_wait_for_next_frame(state, start_time, state->current_frame);
 	} while (mode == VQAMODE_RUN);
 
+	vqa_stop_audio(state);
 	state->stats.end_time = (long)timeGetTime();
 	return VQAERR_NONE;
 }
@@ -1165,8 +1169,8 @@ long VQA_SeekFrame(VQAHandle *handle, long frame, long fromwhere)
 	}
 	state->current_frame = target;
 	vqa_reset_adpcm(state);
-	if (state->audio_device) {
-		SDL_ClearQueuedAudio(state->audio_device);
+	if (state->audio_started) {
+		MacAudio_MovieFlush();
 	}
 	return VQAERR_NONE;
 }
@@ -1187,21 +1191,13 @@ long VQA_SetStop(VQAHandle *handle, long stop)
 void VQA_PauseAudio(void)
 {
 	MacVQAAudioPaused = true;
-	for (MacVQAState *state = MacVQAStates; state; state = state->next) {
-		if (state->audio_device) {
-			SDL_PauseAudioDevice(state->audio_device, 1);
-		}
-	}
+	MacAudio_MoviePause(true);
 }
 
 void VQA_ResumeAudio(void)
 {
 	MacVQAAudioPaused = false;
-	for (MacVQAState *state = MacVQAStates; state; state = state->next) {
-		if (state->audio_device) {
-			SDL_PauseAudioDevice(state->audio_device, 0);
-		}
-	}
+	MacAudio_MoviePause(false);
 }
 
 void VQA_GetInfo(VQAHandle *handle, VQAInfo *info)

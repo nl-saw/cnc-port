@@ -12,6 +12,11 @@ void MacSDL_Present8(unsigned char const *, int, int, int) {}
 void MacSDL_PumpEvents(void) {}
 bool MacSDL_QuitRequested(void) { return false; }
 void Flag_To_Set_Palette(unsigned char *, long, unsigned long) {}
+bool MacAudio_MovieOpen(int, int, int) { return true; }
+void MacAudio_MovieQueue(unsigned char const *, unsigned long) {}
+void MacAudio_MovieClose(void) {}
+void MacAudio_MovieFlush(void) {}
+void MacAudio_MoviePause(bool) {}
 
 static unsigned char FrameBuffer[320 * 200];
 static int FramesDrawn = 0;

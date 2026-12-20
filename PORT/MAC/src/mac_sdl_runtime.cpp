@@ -1,11 +1,14 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../include/mac_sdl_runtime.h"
+#include "cnc_mobile_bridge.h"
+#include "mobile_camera.h"
 #include "mobile_key_message.h"
 #include "mobile_pan.h"
 #include "mobile_touch_gesture.h"
@@ -19,6 +22,11 @@ static uint32_t *MacFrame = 0;
 static int MacFramePixels = 0;
 static int MacWidth = 0;
 static int MacHeight = 0;
+#if defined(RA_MOBILE_TOUCH)
+static float MacTacticalZoom = 1.0f;
+static float MacZoomOffsetX = 0.0f;
+static float MacZoomOffsetY = 0.0f;
+#endif
 static bool MacSDLReady = false;
 static bool MacQuitRequested = false;
 static bool MacFullscreen = false;
@@ -39,6 +47,31 @@ static bool MobileTouchCursorHidden = true;
 static bool MobilePointerDragCandidate = false;
 static int MobilePointerDragStartX = 0;
 static int MobilePointerDragStartY = 0;
+
+#define MOBILE_CAMERA_MAX_FINGERS 4
+struct MobileCameraFinger {
+	long long id;
+	float x;
+	float y;
+	unsigned long down_ms;
+	int active;
+	int started_in_map;
+};
+static MobileCameraFinger MobileCameraFingers[MOBILE_CAMERA_MAX_FINGERS];
+static int MobileCameraFingerCount = 0;
+static long long MobileCameraPrimaryId = 0;
+static bool MobileCameraPrimaryStartedInMap = false;
+static bool MobileCameraCameraOnly = false;
+static bool MobileCameraMultiTouchUsed = false;
+static bool MobileCameraPinchActive = false;
+static float MobileCameraPinchStartDistance = 1.0f;
+static float MobileCameraPinchStartZoom = 1.0f;
+static float MobileCameraLastMidX = 0.0f;
+static float MobileCameraLastMidY = 0.0f;
+static bool MobileCameraLastMidValid = false;
+static Uint32 MobileCameraLastUpdate = 0;
+static float MobileCameraPendingPanX = 0.0f;
+static float MobileCameraPendingPanY = 0.0f;
 #endif
 
 LRESULT FAR PASCAL _export Windows_Procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -95,13 +128,128 @@ static RAAspectViewport mac_renderer_viewport(int source_w, int source_h)
 	return RA_CalculateAspectViewport(source_w, source_h, output_w, output_h);
 }
 
+#if defined(RA_MOBILE_TOUCH)
+static bool mac_tactical_map_rect(int *x, int *y, int *w, int *h)
+{
+	return CNC95_GetTacticalViewport(x, y, w, h) != 0;
+}
+
+static void mac_zoom_crop_dimensions(int map_w, int map_h, int *crop_w, int *crop_h,
+		float *range_x, float *range_y)
+{
+	int width = map_w;
+	int height = map_h;
+	if (MacTacticalZoom > MOBILE_CAMERA_MIN_ZOOM + 0.0001f) {
+		width = (int)((float)map_w / MacTacticalZoom);
+		height = (int)((float)map_h / MacTacticalZoom);
+		if (width < 1) width = 1;
+		if (height < 1) height = 1;
+		if (width > map_w) width = map_w;
+		if (height > map_h) height = map_h;
+	}
+	if (crop_w) *crop_w = width;
+	if (crop_h) *crop_h = height;
+	if (range_x) *range_x = (float)(map_w - width) * 0.5f;
+	if (range_y) *range_y = (float)(map_h - height) * 0.5f;
+}
+
+/*
+**	The visible portion of the tactical map. It is normally centred, but the
+**	crop can slide toward the map edge after the engine's full view has hit
+**	its own pan limit.
+*/
+static bool mac_visible_map_rect(int *x, int *y, int *w, int *h)
+{
+	int left = 0;
+	int top = 0;
+	int width = 0;
+	int height = 0;
+	if (!mac_tactical_map_rect(&left, &top, &width, &height)) {
+		return false;
+	}
+
+	int crop_width = width;
+	int crop_height = height;
+	float range_x = 0.0f;
+	float range_y = 0.0f;
+	mac_zoom_crop_dimensions(width, height, &crop_width, &crop_height, &range_x, &range_y);
+
+	float offset_x = MacZoomOffsetX;
+	float offset_y = MacZoomOffsetY;
+	if (offset_x < -range_x) offset_x = -range_x;
+	if (offset_x > range_x) offset_x = range_x;
+	if (offset_y < -range_y) offset_y = -range_y;
+	if (offset_y > range_y) offset_y = range_y;
+	MacZoomOffsetX = offset_x;
+	MacZoomOffsetY = offset_y;
+
+	int shift_x = (int)(offset_x >= 0.0f ? offset_x + 0.5f : offset_x - 0.5f);
+	int shift_y = (int)(offset_y >= 0.0f ? offset_y + 0.5f : offset_y - 0.5f);
+	int crop_left = left + (width - crop_width) / 2 + shift_x;
+	int crop_top = top + (height - crop_height) / 2 + shift_y;
+	if (crop_left < left) crop_left = left;
+	if (crop_left > left + width - crop_width) crop_left = left + width - crop_width;
+	if (crop_top < top) crop_top = top;
+	if (crop_top > top + height - crop_height) crop_top = top + height - crop_height;
+
+	if (x) *x = crop_left;
+	if (y) *y = crop_top;
+	if (w) *w = crop_width;
+	if (h) *h = crop_height;
+	return true;
+}
+
+static void mac_apply_tactical_zoom(int *x, int *y, bool preserve_screen_edges)
+{
+	if (!x || !y || MacTacticalZoom <= MOBILE_CAMERA_MIN_ZOOM + 0.0001f) {
+		return;
+	}
+
+	int left = 0;
+	int top = 0;
+	int width = 0;
+	int height = 0;
+	if (!mac_tactical_map_rect(&left, &top, &width, &height)) {
+		return;
+	}
+	if (preserve_screen_edges &&
+			(*x == 0 || *x == MacWidth - 1 || *y == 0 || *y == MacHeight - 1)) {
+		return;
+	}
+	if (*x < left || *x >= left + width || *y < top || *y >= top + height) {
+		return;
+	}
+
+	int crop_x = 0;
+	int crop_y = 0;
+	int crop_w = 0;
+	int crop_h = 0;
+	if (!mac_visible_map_rect(&crop_x, &crop_y, &crop_w, &crop_h)) {
+		return;
+	}
+
+	int source_x = crop_x + (int)((long long)(*x - left) * crop_w / width);
+	int source_y = crop_y + (int)((long long)(*y - top) * crop_h / height);
+	if (source_x < crop_x) source_x = crop_x;
+	if (source_x >= crop_x + crop_w) source_x = crop_x + crop_w - 1;
+	if (source_y < crop_y) source_y = crop_y;
+	if (source_y >= crop_y + crop_h) source_y = crop_y + crop_h - 1;
+	*x = source_x;
+	*y = source_y;
+}
+#endif
+
 static bool mac_to_logical_point(int *x, int *y)
 {
 	if (!x || !y || !MacWindow || MacWidth <= 0 || MacHeight <= 0) {
 		return false;
 	}
 	RAAspectViewport viewport = mac_window_viewport();
-	return RA_MapViewportPoint(viewport, MacWidth, MacHeight, *x, *y, x, y) != 0;
+	bool inside = RA_MapViewportPoint(viewport, MacWidth, MacHeight, *x, *y, x, y) != 0;
+#if defined(RA_MOBILE_TOUCH)
+	mac_apply_tactical_zoom(x, y, true);
+#endif
+	return inside;
 }
 
 static BOOL mac_queue_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
@@ -404,17 +552,14 @@ static bool mobile_logical_point(float normalized_x, float normalized_y, int *lo
 	screen_y = RA_ClampInt(screen_y, 0, window_h - 1);
 
 	RAAspectViewport viewport = RA_CalculateAspectViewport(MacWidth, MacHeight, window_w, window_h);
-	return RA_MapViewportPoint(viewport, MacWidth, MacHeight, screen_x, screen_y, logical_x, logical_y) != 0;
+	bool inside = RA_MapViewportPoint(viewport, MacWidth, MacHeight, screen_x, screen_y, logical_x, logical_y) != 0;
+	mac_apply_tactical_zoom(logical_x, logical_y, false);
+	return inside;
 }
 
 static void mobile_emit_pan_key(void *, int vk)
 {
 	mac_queue_unmodified_key_pulse(vk);
-}
-
-static void mobile_emit_pan(float dx, float dy)
-{
-	MobilePan_EmitFingerDelta(&MobilePan, dx, dy, MacWidth, MacHeight, mobile_emit_pan_key, 0);
 }
 
 static void mobile_queue_touch_output(MobileTouchGestureOutput const *out)
@@ -449,6 +594,458 @@ static void mobile_maybe_send_long_press(void)
 	MobileTouchGestureOutput out;
 	MobileTouchGesture_Update(&MobileTouch, mac_now_ms(), &out);
 	mobile_queue_touch_output(&out);
+}
+
+static void mobile_window_size(int *width, int *height)
+{
+	int window_w = MacWidth;
+	int window_h = MacHeight;
+	if (MacWindow) {
+		SDL_GetWindowSize(MacWindow, &window_w, &window_h);
+	}
+	if (window_w <= 0) window_w = MacWidth;
+	if (window_h <= 0) window_h = MacHeight;
+	if (width) *width = window_w;
+	if (height) *height = window_h;
+}
+
+static void mobile_touch_window_point(SDL_TouchFingerEvent const *event, float *x, float *y)
+{
+	int window_w = 0;
+	int window_h = 0;
+	mobile_window_size(&window_w, &window_h);
+	float normalized_x = event ? event->x : 0.0f;
+	float normalized_y = event ? event->y : 0.0f;
+	if (normalized_x < 0.0f) normalized_x = 0.0f;
+	if (normalized_x > 1.0f) normalized_x = 1.0f;
+	if (normalized_y < 0.0f) normalized_y = 0.0f;
+	if (normalized_y > 1.0f) normalized_y = 1.0f;
+	if (x) *x = normalized_x * (float)window_w;
+	if (y) *y = normalized_y * (float)window_h;
+}
+
+static bool mobile_window_to_base_logical(float window_x, float window_y, int *logical_x, int *logical_y)
+{
+	if (!MacWindow || MacWidth <= 0 || MacHeight <= 0) {
+		if (logical_x) *logical_x = 0;
+		if (logical_y) *logical_y = 0;
+		return false;
+	}
+
+	int window_w = 0;
+	int window_h = 0;
+	mobile_window_size(&window_w, &window_h);
+	if (window_w <= 0 || window_h <= 0) {
+		if (logical_x) *logical_x = 0;
+		if (logical_y) *logical_y = 0;
+		return false;
+	}
+
+	int screen_x = (int)window_x;
+	int screen_y = (int)window_y;
+	screen_x = RA_ClampInt(screen_x, 0, window_w - 1);
+	screen_y = RA_ClampInt(screen_y, 0, window_h - 1);
+	RAAspectViewport viewport = RA_CalculateAspectViewport(MacWidth, MacHeight, window_w, window_h);
+	return RA_MapViewportPoint(viewport, MacWidth, MacHeight, screen_x, screen_y, logical_x, logical_y) != 0;
+}
+
+static bool mobile_window_to_base_logical_float(float window_x, float window_y,
+		float *logical_x, float *logical_y)
+{
+	if (!MacWindow || MacWidth <= 0 || MacHeight <= 0) {
+		if (logical_x) *logical_x = 0.0f;
+		if (logical_y) *logical_y = 0.0f;
+		return false;
+	}
+
+	int window_w = 0;
+	int window_h = 0;
+	mobile_window_size(&window_w, &window_h);
+	if (window_w <= 0 || window_h <= 0) {
+		if (logical_x) *logical_x = 0.0f;
+		if (logical_y) *logical_y = 0.0f;
+		return false;
+	}
+
+	RAAspectViewport viewport = RA_CalculateAspectViewport(MacWidth, MacHeight, window_w, window_h);
+	float left = (float)viewport.x;
+	float top = (float)viewport.y;
+	float right = (float)(viewport.x + viewport.w);
+	float bottom = (float)(viewport.y + viewport.h);
+	bool inside = window_x >= left && window_x < right &&
+		window_y >= top && window_y < bottom;
+
+	float clamped_x = window_x;
+	float clamped_y = window_y;
+	if (clamped_x < left) clamped_x = left;
+	if (clamped_x > right - 1.0f) clamped_x = right - 1.0f;
+	if (clamped_y < top) clamped_y = top;
+	if (clamped_y > bottom - 1.0f) clamped_y = bottom - 1.0f;
+
+	if (logical_x) {
+		*logical_x = (clamped_x - left) * (float)MacWidth / (float)viewport.w;
+	}
+	if (logical_y) {
+		*logical_y = (clamped_y - top) * (float)MacHeight / (float)viewport.h;
+	}
+	return inside;
+}
+
+static MobileCameraFinger *mobile_camera_find_finger(long long id)
+{
+	for (int index = 0; index < MOBILE_CAMERA_MAX_FINGERS; ++index) {
+		if (MobileCameraFingers[index].active && MobileCameraFingers[index].id == id) {
+			return &MobileCameraFingers[index];
+		}
+	}
+	return 0;
+}
+
+static MobileCameraFinger *mobile_camera_add_finger(long long id, float x, float y,
+		unsigned long down_ms, int started_in_map)
+{
+	for (int index = 0; index < MOBILE_CAMERA_MAX_FINGERS; ++index) {
+		if (!MobileCameraFingers[index].active) {
+			MobileCameraFinger *finger = &MobileCameraFingers[index];
+			finger->id = id;
+			finger->x = x;
+			finger->y = y;
+			finger->down_ms = down_ms;
+			finger->active = 1;
+			finger->started_in_map = started_in_map;
+			MobileCameraFingerCount++;
+			return finger;
+		}
+	}
+	return 0;
+}
+
+static MobileCameraFinger *mobile_camera_remove_finger(long long id)
+{
+	MobileCameraFinger *finger = mobile_camera_find_finger(id);
+	if (finger) {
+		finger->active = 0;
+		if (MobileCameraFingerCount > 0) {
+			MobileCameraFingerCount--;
+		}
+	}
+	return finger;
+}
+
+static MobileCameraFinger *mobile_camera_single_finger(void)
+{
+	for (int index = 0; index < MOBILE_CAMERA_MAX_FINGERS; ++index) {
+		if (MobileCameraFingers[index].active) {
+			return &MobileCameraFingers[index];
+		}
+	}
+	return 0;
+}
+
+static bool mobile_camera_collect_two(MobileCameraFinger **first, MobileCameraFinger **second)
+{
+	MobileCameraFinger *a = 0;
+	MobileCameraFinger *b = 0;
+	for (int index = 0; index < MOBILE_CAMERA_MAX_FINGERS; ++index) {
+		if (!MobileCameraFingers[index].active) {
+			continue;
+		}
+		if (!a) {
+			a = &MobileCameraFingers[index];
+		} else if (!b) {
+			b = &MobileCameraFingers[index];
+			break;
+		}
+	}
+	if (first) *first = a;
+	if (second) *second = b;
+	return a != 0 && b != 0;
+}
+
+static bool mobile_camera_midpoint(MobileCameraFinger const *first, MobileCameraFinger const *second,
+		float *mid_x, float *mid_y)
+{
+	float window_x = (first->x + second->x) * 0.5f;
+	float window_y = (first->y + second->y) * 0.5f;
+	float logical_x = 0.0f;
+	float logical_y = 0.0f;
+	bool inside = mobile_window_to_base_logical_float(window_x, window_y, &logical_x, &logical_y);
+	if (mid_x) *mid_x = logical_x;
+	if (mid_y) *mid_y = logical_y;
+	return inside;
+}
+
+static void mobile_camera_queue_pan(float dx, float dy)
+{
+	MobileCameraPendingPanX += dx;
+	MobileCameraPendingPanY += dy;
+}
+
+/*
+**	Move the visible view. The crop window moves first; only once it reaches
+**	its own limit does the engine's full map view move. This lets a zoomed
+**	view reach the real map edges even though the underlying legacy viewport
+**	has hit its normal pan limit.
+*/
+static void mobile_camera_apply_view_pan(float dx, float dy)
+{
+	int map_x = 0;
+	int map_y = 0;
+	int map_w = 0;
+	int map_h = 0;
+	if (!mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h)) {
+		CNC95_MobilePanView(dx, dy);
+		return;
+	}
+
+	int crop_w = map_w;
+	int crop_h = map_h;
+	float range_x = 0.0f;
+	float range_y = 0.0f;
+	mac_zoom_crop_dimensions(map_w, map_h, &crop_w, &crop_h, &range_x, &range_y);
+
+	float old_x = MacZoomOffsetX;
+	float old_y = MacZoomOffsetY;
+	if (old_x < -range_x) old_x = -range_x;
+	if (old_x > range_x) old_x = range_x;
+	if (old_y < -range_y) old_y = -range_y;
+	if (old_y > range_y) old_y = range_y;
+
+	float target_x = old_x + dx;
+	float target_y = old_y + dy;
+	if (target_x < -range_x) target_x = -range_x;
+	if (target_x > range_x) target_x = range_x;
+	if (target_y < -range_y) target_y = -range_y;
+	if (target_y > range_y) target_y = range_y;
+
+	float remaining_x = dx - (target_x - old_x);
+	float remaining_y = dy - (target_y - old_y);
+	MacZoomOffsetX = target_x;
+	MacZoomOffsetY = target_y;
+
+	if (remaining_x != 0.0f || remaining_y != 0.0f) {
+		CNC95_MobilePanView(remaining_x, remaining_y);
+	}
+}
+
+static void mobile_camera_flush_pan(bool force)
+{
+	if (MobileCameraPendingPanX == 0.0f && MobileCameraPendingPanY == 0.0f) {
+		return;
+	}
+	if (!force) {
+		float magnitude = sqrtf(MobileCameraPendingPanX * MobileCameraPendingPanX +
+			MobileCameraPendingPanY * MobileCameraPendingPanY);
+		if (magnitude < 0.15f) {
+			return;
+		}
+	}
+	mobile_camera_apply_view_pan(MobileCameraPendingPanX, MobileCameraPendingPanY);
+	MobileCameraPendingPanX = 0.0f;
+	MobileCameraPendingPanY = 0.0f;
+}
+
+static void mobile_camera_begin_pinch(void)
+{
+	MobileCameraFinger *first = 0;
+	MobileCameraFinger *second = 0;
+	if (!mobile_camera_collect_two(&first, &second)) {
+		return;
+	}
+
+	float dx = first->x - second->x;
+	float dy = first->y - second->y;
+	MobileCameraPinchStartDistance = sqrtf(dx * dx + dy * dy);
+	if (MobileCameraPinchStartDistance < 1.0f) {
+		MobileCameraPinchStartDistance = 1.0f;
+	}
+	MobileCameraPinchStartZoom = MacTacticalZoom;
+	MobileCameraPinchActive = true;
+	MobileCameraLastMidValid = false;
+	float mid_x = 0.0f;
+	float mid_y = 0.0f;
+	if (mobile_camera_midpoint(first, second, &mid_x, &mid_y)) {
+		MobileCameraLastMidX = mid_x;
+		MobileCameraLastMidY = mid_y;
+		MobileCameraLastMidValid = true;
+	}
+}
+
+static void mobile_camera_end_pinch(void)
+{
+	MobileCameraPinchActive = false;
+	MobileCameraLastMidValid = false;
+}
+
+static void mobile_camera_apply_pinch(void)
+{
+	if (!MobileCameraPinchActive) {
+		return;
+	}
+
+	int map_x = 0;
+	int map_y = 0;
+	int map_w = 0;
+	int map_h = 0;
+	if (!mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h)) {
+		return;
+	}
+
+	MobileCameraFinger *first = 0;
+	MobileCameraFinger *second = 0;
+	if (!mobile_camera_collect_two(&first, &second)) {
+		return;
+	}
+
+	float dx = first->x - second->x;
+	float dy = first->y - second->y;
+	float distance = sqrtf(dx * dx + dy * dy);
+	if (distance < 1.0f) {
+		distance = 1.0f;
+	}
+	float next_zoom = MobileCamera_PinchZoom(MobileCameraPinchStartZoom, MobileCameraPinchStartDistance, distance);
+	next_zoom = MobileCamera_ZoomDeadband(MacTacticalZoom, next_zoom);
+
+	float mid_x = 0.0f;
+	float mid_y = 0.0f;
+	if (!mobile_camera_midpoint(first, second, &mid_x, &mid_y)) {
+		return;
+	}
+
+	float pan_x = 0.0f;
+	float pan_y = 0.0f;
+	if (MobileCameraLastMidValid) {
+		pan_x = -(mid_x - MobileCameraLastMidX) * MOBILE_CAMERA_PAN_FACTOR / MacTacticalZoom;
+		pan_y = -(mid_y - MobileCameraLastMidY) * MOBILE_CAMERA_PAN_FACTOR / MacTacticalZoom;
+	}
+
+	float center_x = (float)map_x + (float)map_w * 0.5f;
+	float center_y = (float)map_y + (float)map_h * 0.5f;
+	float anchor_x = MobileCamera_Clamp(mid_x, (float)map_x, (float)(map_x + map_w)) - center_x;
+	float anchor_y = MobileCamera_Clamp(mid_y, (float)map_y, (float)(map_y + map_h)) - center_y;
+	pan_x += MobileCamera_ZoomAnchor(anchor_x, MacTacticalZoom, next_zoom);
+	pan_y += MobileCamera_ZoomAnchor(anchor_y, MacTacticalZoom, next_zoom);
+
+	float old_offset_x = MacZoomOffsetX;
+	float old_offset_y = MacZoomOffsetY;
+	MacTacticalZoom = next_zoom;
+
+	/*
+	**	Zooming changes the crop's allowable travel. If the crop was already
+	**	offset, clamp it for the new zoom and move the engine view by the
+	**	same amount so the visible centre stays fixed.
+	*/
+	int clamped_x = 0;
+	int clamped_y = 0;
+	int clamped_w = 0;
+	int clamped_h = 0;
+	mac_visible_map_rect(&clamped_x, &clamped_y, &clamped_w, &clamped_h);
+	float recenter_x = old_offset_x - MacZoomOffsetX;
+	float recenter_y = old_offset_y - MacZoomOffsetY;
+	if (recenter_x != 0.0f || recenter_y != 0.0f) {
+		CNC95_MobilePanView(recenter_x, recenter_y);
+	}
+
+	MobileCameraLastMidX = mid_x;
+	MobileCameraLastMidY = mid_y;
+	MobileCameraLastMidValid = true;
+
+	mobile_camera_queue_pan(pan_x, pan_y);
+}
+
+static void mobile_camera_clamp_drag_point(long long finger_id, int *x, int *y)
+{
+	if (!MobileCameraPrimaryStartedInMap || MobileCameraCameraOnly ||
+			finger_id != MobileCameraPrimaryId) {
+		return;
+	}
+
+	int crop_x = 0;
+	int crop_y = 0;
+	int crop_w = 0;
+	int crop_h = 0;
+	if (!mac_visible_map_rect(&crop_x, &crop_y, &crop_w, &crop_h)) {
+		return;
+	}
+
+	if (*x < crop_x) *x = crop_x;
+	if (*x >= crop_x + crop_w) *x = crop_x + crop_w - 1;
+	if (*y < crop_y) *y = crop_y;
+	if (*y >= crop_y + crop_h) *y = crop_y + crop_h - 1;
+}
+
+static void mobile_camera_update_edge_pan(float seconds)
+{
+	if (seconds <= 0.0f || MobileCameraFingerCount != 1 ||
+			MobileCameraPinchActive || MobileCameraMultiTouchUsed) {
+		return;
+	}
+	if (!MobileCameraCameraOnly && !MobileCameraPrimaryStartedInMap) {
+		return;
+	}
+
+	MobileCameraFinger *finger = mobile_camera_single_finger();
+	if (!finger) {
+		return;
+	}
+
+	int map_x = 0;
+	int map_y = 0;
+	int map_w = 0;
+	int map_h = 0;
+	if (!mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h)) {
+		return;
+	}
+
+	int base_x = 0;
+	int base_y = 0;
+	mobile_window_to_base_logical(finger->x, finger->y, &base_x, &base_y);
+
+	float edge_x = MobileCamera_EdgeAxis((float)base_x, (float)map_x,
+			(float)(map_x + map_w), MOBILE_CAMERA_EDGE_ZONE);
+	float edge_y = MobileCamera_EdgeAxis((float)base_y, (float)map_y,
+			(float)(map_y + map_h), MOBILE_CAMERA_EDGE_ZONE);
+	float length = sqrtf(edge_x * edge_x + edge_y * edge_y);
+	if (length <= 0.0f) {
+		return;
+	}
+	if (length > 1.0f) {
+		edge_x /= length;
+		edge_y /= length;
+	}
+
+	bool dragging = !MobileCameraCameraOnly && MobileTouch.primary_active && MobileTouch.left_down;
+	if (!dragging) {
+		unsigned long elapsed = (unsigned long)mac_now_ms() - finger->down_ms;
+		if (elapsed < MOBILE_CAMERA_EDGE_DELAY_MS) {
+			return;
+		}
+	}
+
+	if (!MobileCameraCameraOnly) {
+		/* Holding in the edge zone is a camera gesture, not a tap. */
+		MobileTouch.tap_cancelled = 1;
+	}
+
+	float speed = MOBILE_CAMERA_EDGE_SPEED / MacTacticalZoom;
+	mobile_camera_queue_pan(edge_x * speed * seconds, edge_y * speed * seconds);
+}
+
+static void mobile_camera_update(void)
+{
+	Uint32 now = mac_now_ms();
+	if (MobileCameraLastUpdate == 0) {
+		MobileCameraLastUpdate = now;
+	}
+	Uint32 elapsed = now - MobileCameraLastUpdate;
+	MobileCameraLastUpdate = now;
+	if (elapsed > 60) {
+		elapsed = 60;
+	}
+	if (elapsed > 0) {
+		mobile_camera_update_edge_pan((float)elapsed / 1000.0f);
+	}
+	mobile_camera_flush_pan(false);
 }
 #endif
 
@@ -521,6 +1118,7 @@ bool MacSDL_SetMode(int width, int height)
 #if defined(RA_MOBILE_TOUCH)
 		MobileTouchGesture_Init(&MobileTouch);
 		MobilePan_Init(&MobilePan);
+		CNC95_SetMobileTouchMode(1);
 #endif
 	}
 
@@ -637,6 +1235,9 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				break;
 
 			case SDL_MOUSEMOTION: {
+#if defined(RA_MOBILE_TOUCH)
+				CNC95_SetMobileTouchMode(0);
+#endif
 				int x = event.motion.x;
 				int y = event.motion.y;
 				mac_to_logical_point(&x, &y);
@@ -646,6 +1247,9 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 
 			case SDL_MOUSEBUTTONDOWN:
 			case SDL_MOUSEBUTTONUP: {
+#if defined(RA_MOBILE_TOUCH)
+				CNC95_SetMobileTouchMode(0);
+#endif
 				int vk = mac_vk_from_button(event.button.button);
 				if (!vk) {
 					break;
@@ -659,28 +1263,80 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 
 #if defined(RA_MOBILE_TOUCH)
 			case SDL_FINGERDOWN: {
+				CNC95_SetMobileTouchMode(1);
+				float window_x = 0.0f;
+				float window_y = 0.0f;
+				mobile_touch_window_point(&event.tfinger, &window_x, &window_y);
 				int x = 0;
 				int y = 0;
-				if (!mobile_logical_point(event.tfinger.x, event.tfinger.y, &x, &y)) {
+				bool inside = mobile_logical_point(event.tfinger.x, event.tfinger.y, &x, &y);
+				int map_x = 0;
+				int map_y = 0;
+				int map_w = 0;
+				int map_h = 0;
+				bool map_active = mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h);
+				int started_in_map = map_active && x >= map_x && x < map_x + map_w &&
+					y >= map_y && y < map_y + map_h;
+				bool first_finger = MobileCameraFingerCount == 0;
+				MobileCameraFinger *finger = mobile_camera_add_finger((long long)event.tfinger.fingerId,
+					window_x, window_y, (unsigned long)mac_now_ms(), started_in_map);
+				if (!finger) {
 					break;
 				}
-				MobileTouchGestureOutput out;
-				MobileTouchGesture_Begin(&MobileTouch, (long long)event.tfinger.fingerId, x, y, mac_now_ms(), &out);
-				if (MobileTouch.secondary_active && MobileTouch.secondary_finger == (long long)event.tfinger.fingerId) {
-					MobilePan_Reset(&MobilePan);
+
+				if (first_finger) {
+					MobileCameraPrimaryId = finger->id;
+					MobileCameraPrimaryStartedInMap = started_in_map != 0;
+					MobileCameraCameraOnly = !inside;
+					MobileCameraMultiTouchUsed = false;
+					MobileCameraPinchActive = false;
+					MobileCameraLastMidValid = false;
+					if (inside) {
+						MobileTouchGestureOutput out;
+						MobileTouchGesture_Begin(&MobileTouch, finger->id, x, y, mac_now_ms(), &out);
+						mobile_queue_touch_output(&out);
+					}
+				} else {
+					if (!MobileCameraCameraOnly) {
+						MobileTouchGestureOutput out;
+						MobileTouchGesture_Begin(&MobileTouch, finger->id, x, y, mac_now_ms(), &out);
+						mobile_queue_touch_output(&out);
+					}
+					MobileCameraMultiTouchUsed = true;
+					if (MobileCameraFingerCount == 2) {
+						mobile_camera_begin_pinch();
+					}
 				}
-				mobile_queue_touch_output(&out);
 				break;
 			}
 
 			case SDL_FINGERMOTION: {
+				CNC95_SetMobileTouchMode(1);
+				float window_x = 0.0f;
+				float window_y = 0.0f;
+				mobile_touch_window_point(&event.tfinger, &window_x, &window_y);
+				MobileCameraFinger *finger = mobile_camera_find_finger((long long)event.tfinger.fingerId);
+				if (!finger) {
+					break;
+				}
+				finger->x = window_x;
+				finger->y = window_y;
+
+				if (MobileCameraFingerCount >= 2) {
+					mobile_camera_apply_pinch();
+					break;
+				}
+				if (MobileCameraCameraOnly || MobileCameraMultiTouchUsed) {
+					break;
+				}
+				if (!MobileTouch.primary_active || finger->id != MobileTouch.primary_finger) {
+					break;
+				}
+
 				int x = 0;
 				int y = 0;
 				mobile_logical_point(event.tfinger.x, event.tfinger.y, &x, &y);
-				if (MobileTouchGesture_IsPanFinger(&MobileTouch, (long long)event.tfinger.fingerId)) {
-					mobile_emit_pan(event.tfinger.dx, event.tfinger.dy);
-					break;
-				}
+				mobile_camera_clamp_drag_point(finger->id, &x, &y);
 				MobileTouchGestureOutput out;
 				MobileTouchGesture_Move(&MobileTouch, (long long)event.tfinger.fingerId, x, y, &out);
 				mobile_queue_touch_output(&out);
@@ -688,12 +1344,31 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 			}
 
 			case SDL_FINGERUP: {
+				CNC95_SetMobileTouchMode(1);
 				int x = 0;
 				int y = 0;
 				mobile_logical_point(event.tfinger.x, event.tfinger.y, &x, &y);
-				MobileTouchGestureOutput out;
-				MobileTouchGesture_End(&MobileTouch, (long long)event.tfinger.fingerId, x, y, &out);
-				mobile_queue_touch_output(&out);
+				MobileCameraFinger *finger = mobile_camera_find_finger((long long)event.tfinger.fingerId);
+				if (!MobileCameraCameraOnly) {
+					if (finger && MobileTouch.primary_active && finger->id == MobileTouch.primary_finger) {
+						mobile_camera_clamp_drag_point(finger->id, &x, &y);
+					}
+					MobileTouchGestureOutput out;
+					MobileTouchGesture_End(&MobileTouch, (long long)event.tfinger.fingerId, x, y, &out);
+					mobile_queue_touch_output(&out);
+				}
+				if (finger) {
+					mobile_camera_remove_finger((long long)event.tfinger.fingerId);
+				}
+				if (MobileCameraFingerCount < 2) {
+					mobile_camera_end_pinch();
+				}
+				if (MobileCameraFingerCount == 0) {
+					MobileCameraPrimaryId = 0;
+					MobileCameraPrimaryStartedInMap = false;
+					MobileCameraCameraOnly = false;
+					MobileCameraMultiTouchUsed = false;
+				}
 				break;
 			}
 
@@ -727,6 +1402,7 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 		}
 	}
 #if defined(RA_MOBILE_TOUCH)
+	mobile_camera_update();
 	mobile_idle_delay(allow_idle_delay, saw_sdl_event);
 #endif
 }
@@ -795,11 +1471,40 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 		MacFramePixels = needed;
 	}
 
+	bool apply_zoom = false;
+	int map_x = 0;
+	int map_y = 0;
+	int map_w = 0;
+	int map_h = 0;
+	int crop_x = 0;
+	int crop_y = 0;
+	int crop_w = 0;
+	int crop_h = 0;
+#if defined(RA_MOBILE_TOUCH)
+	apply_zoom = width == MacWidth && height == MacHeight &&
+		MacTacticalZoom > MOBILE_CAMERA_MIN_ZOOM + 0.0001f;
+	if (apply_zoom && !mac_tactical_map_rect(&map_x, &map_y, &map_w, &map_h)) {
+		apply_zoom = false;
+	}
+	if (apply_zoom && !mac_visible_map_rect(&crop_x, &crop_y, &crop_w, &crop_h)) {
+		apply_zoom = false;
+	}
+#endif
+
 	for (int y = 0; y < height; ++y) {
-		unsigned char const *src = pixels + (y * pitch);
+		bool mapped_row = apply_zoom && y >= map_y && y < map_y + map_h;
+		int source_y = y;
+		if (mapped_row) {
+			source_y = crop_y + (int)((long long)(y - map_y) * crop_h / map_h);
+		}
+		unsigned char const *src = pixels + (source_y * pitch);
 		uint32_t *dst = MacFrame + (y * width);
 		for (int x = 0; x < width; ++x) {
-			dst[x] = MacPalette[src[x]];
+			int source_x = x;
+			if (mapped_row && x >= map_x && x < map_x + map_w) {
+				source_x = crop_x + (int)((long long)(x - map_x) * crop_w / map_w);
+			}
+			dst[x] = MacPalette[src[source_x]];
 		}
 	}
 
