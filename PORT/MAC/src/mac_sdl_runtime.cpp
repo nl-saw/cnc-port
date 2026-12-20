@@ -20,6 +20,12 @@ static SDL_Renderer *MacRenderer = 0;
 static SDL_Texture *MacTexture = 0;
 static uint32_t *MacFrame = 0;
 static int MacFramePixels = 0;
+static unsigned char *MacUploadedFrame = 0;
+static size_t MacUploadedFrameBytes = 0;
+static int MacUploadedFrameWidth = 0;
+static int MacUploadedFrameHeight = 0;
+static int MacUploadedFramePitch = 0;
+static bool MacUploadedFrameValid = false;
 static int MacWidth = 0;
 static int MacHeight = 0;
 #if defined(RA_MOBILE_TOUCH)
@@ -96,6 +102,63 @@ static void mac_default_palette(void)
 	for (int index = 0; index < 256; ++index) {
 		MacPalette[index] = mac_argb((unsigned char)index, (unsigned char)index, (unsigned char)index);
 	}
+	MacUploadedFrameValid = false;
+}
+
+static void mac_forget_uploaded_frame(void)
+{
+	free(MacUploadedFrame);
+	MacUploadedFrame = 0;
+	MacUploadedFrameBytes = 0;
+	MacUploadedFrameWidth = 0;
+	MacUploadedFrameHeight = 0;
+	MacUploadedFramePitch = 0;
+	MacUploadedFrameValid = false;
+}
+
+static bool mac_frame_matches_uploaded(unsigned char const *pixels, int width, int height, int pitch)
+{
+	if (!MacUploadedFrameValid || !MacUploadedFrame) {
+		return false;
+	}
+	if (width != MacUploadedFrameWidth || height != MacUploadedFrameHeight ||
+			pitch != MacUploadedFramePitch) {
+		return false;
+	}
+	for (int y = 0; y < height; ++y) {
+		unsigned char const *row = pixels + (size_t)y * (size_t)pitch;
+		unsigned char const *cached = MacUploadedFrame + (size_t)y * (size_t)width;
+		if (memcmp(row, cached, (size_t)width) != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void mac_remember_uploaded_frame(unsigned char const *pixels, int width, int height, int pitch)
+{
+	size_t needed = (size_t)width * (size_t)height;
+	if (needed > MacUploadedFrameBytes) {
+		unsigned char *new_frame = (unsigned char *)realloc(MacUploadedFrame, needed);
+		if (!new_frame) {
+			MacUploadedFrameValid = false;
+			return;
+		}
+		MacUploadedFrame = new_frame;
+		MacUploadedFrameBytes = needed;
+	}
+	if (!MacUploadedFrame) {
+		MacUploadedFrameValid = false;
+		return;
+	}
+	for (int y = 0; y < height; ++y) {
+		memcpy(MacUploadedFrame + (size_t)y * (size_t)width,
+			pixels + (size_t)y * (size_t)pitch, (size_t)width);
+	}
+	MacUploadedFrameWidth = width;
+	MacUploadedFrameHeight = height;
+	MacUploadedFramePitch = pitch;
+	MacUploadedFrameValid = true;
 }
 
 static DWORD mac_now_ms(void)
@@ -1180,6 +1243,7 @@ static void mobile_camera_update(void)
 
 static void mac_destroy_video_objects(void)
 {
+	mac_forget_uploaded_frame();
 	if (MacTexture) {
 		SDL_DestroyTexture(MacTexture);
 		MacTexture = 0;
@@ -1323,8 +1387,16 @@ void MacSDL_SetPalette(PALETTEENTRY const *entries, int count)
 	if (count > 256) {
 		count = 256;
 	}
+	bool changed = false;
 	for (int index = 0; index < count; ++index) {
-		MacPalette[index] = mac_argb(entries[index].peRed, entries[index].peGreen, entries[index].peBlue);
+		uint32_t value = mac_argb(entries[index].peRed, entries[index].peGreen, entries[index].peBlue);
+		if (MacPalette[index] != value) {
+			MacPalette[index] = value;
+			changed = true;
+		}
+	}
+	if (changed) {
+		MacUploadedFrameValid = false;
 	}
 }
 
@@ -1348,14 +1420,28 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 			case SDL_WINDOWEVENT:
 				switch (event.window.event) {
 					case SDL_WINDOWEVENT_FOCUS_GAINED:
+						MacUploadedFrameValid = false;
 						mac_queue_message((HWND)(intptr_t)1, WM_ACTIVATEAPP, TRUE, 0);
 						break;
 					case SDL_WINDOWEVENT_FOCUS_LOST:
 						mac_queue_message((HWND)(intptr_t)1, WM_ACTIVATEAPP, FALSE, 0);
 						break;
+					case SDL_WINDOWEVENT_SHOWN:
+					case SDL_WINDOWEVENT_RESTORED:
+					case SDL_WINDOWEVENT_SIZE_CHANGED:
+					case SDL_WINDOWEVENT_RESIZED:
+						MacUploadedFrameValid = false;
+						break;
 					default:
 						break;
 				}
+				break;
+
+			case SDL_APP_WILLENTERFOREGROUND:
+			case SDL_APP_DIDENTERFOREGROUND:
+			case SDL_RENDER_TARGETS_RESET:
+			case SDL_RENDER_DEVICE_RESET:
+				MacUploadedFrameValid = false;
 				break;
 
 			case SDL_QUIT:
@@ -1627,16 +1713,6 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 		return;
 	}
 
-	int needed = width * height;
-	if (needed > MacFramePixels) {
-		uint32_t *new_frame = (uint32_t *)realloc(MacFrame, (size_t)needed * sizeof(uint32_t));
-		if (!new_frame) {
-			return;
-		}
-		MacFrame = new_frame;
-		MacFramePixels = needed;
-	}
-
 #if defined(RA_MOBILE_TOUCH)
 	bool apply_zoom = false;
 	int map_x = 0;
@@ -1657,15 +1733,6 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	}
 #endif
 
-	for (int y = 0; y < height; ++y) {
-		unsigned char const *src = pixels + (y * pitch);
-		uint32_t *dst = MacFrame + (y * width);
-		for (int x = 0; x < width; ++x) {
-			dst[x] = MacPalette[src[x]];
-		}
-	}
-
-	SDL_UpdateTexture(MacTexture, 0, MacFrame, width * (int)sizeof(uint32_t));
 	RAAspectViewport viewport = mac_renderer_viewport(width, height);
 	SDL_Rect destination;
 	destination.x = viewport.x;
@@ -1675,6 +1742,37 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	if (destination.w <= 0 || destination.h <= 0) {
 		return;
 	}
+
+	/*
+	**	Reuse the texture when the palette-indexed frame and palette have not
+	**	changed. The draw and present below still run every call, so game
+	**	timing and presentation cadence are unaffected.
+	*/
+	if (!MacUploadedFrameValid ||
+			!mac_frame_matches_uploaded(pixels, width, height, pitch)) {
+		int needed = width * height;
+		if (needed > MacFramePixels) {
+			uint32_t *new_frame = (uint32_t *)realloc(MacFrame, (size_t)needed * sizeof(uint32_t));
+			if (!new_frame) {
+				return;
+			}
+			MacFrame = new_frame;
+			MacFramePixels = needed;
+		}
+		for (int y = 0; y < height; ++y) {
+			unsigned char const *src = pixels + (y * pitch);
+			uint32_t *dst = MacFrame + (y * width);
+			for (int x = 0; x < width; ++x) {
+				dst[x] = MacPalette[src[x]];
+			}
+		}
+		if (SDL_UpdateTexture(MacTexture, 0, MacFrame, width * (int)sizeof(uint32_t)) == 0) {
+			mac_remember_uploaded_frame(pixels, width, height, pitch);
+		} else {
+			MacUploadedFrameValid = false;
+		}
+	}
+
 	SDL_SetRenderDrawColor(MacRenderer, 0, 0, 0, 255);
 	SDL_RenderClear(MacRenderer);
 	SDL_RenderCopy(MacRenderer, MacTexture, 0, &destination);
