@@ -153,6 +153,13 @@ bool ScoresPresent;
 */
 bool AllowVoice = true;
 
+/*
+**	True while a forced (non-attack) move click is being dispatched. Set for
+**	the current click from the mobile two-finger tap, and combined with the
+**	Alt modifier inside FootClass::Active_Click_With.
+*/
+bool PlainMoveOrder = false;
+
 
 /***************************************************************************
 **	This counts the number of crates on the map. When this value reaches zero,

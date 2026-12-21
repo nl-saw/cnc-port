@@ -13,6 +13,7 @@ bool MacSDL_QuitRequested(void);
 bool MacSDL_TouchCursorHidden(void);
 bool MacSDL_InTimerPump(void);
 int MacSDL_ConsumeMobilePointerDrag(int *x, int *y);
+int MacSDL_ConsumeMobilePlainMove(void);
 
 bool MacAudio_MovieOpen(int rate, int channels, int bits);
 void MacAudio_MovieQueue(unsigned char const *data, unsigned long size);
