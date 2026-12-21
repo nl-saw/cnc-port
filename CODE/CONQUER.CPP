@@ -718,15 +718,6 @@ void Keyboard_Process(KeyNumType &input)
 	if (Debug_Flag && input && (input & KN_RLSE_BIT) == 0) {
 		Debug_Key(input);
 	}
-
-	/*
-	**	TEST HOOK: the Q key wins the current mission instantly, regardless of
-	**	Debug_Flag (crash-repro aid -- see Quick_Win_Cheat in DEBUG.CPP).
-	**	Q is not otherwise bound in the game.
-	*/
-	if ((input & KN_RLSE_BIT) == 0 && (input & 0xFF) == KN_Q) {
-		Quick_Win_Cheat();
-	}
 #endif
 }
 

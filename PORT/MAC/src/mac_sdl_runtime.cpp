@@ -15,10 +15,6 @@
 #include "ra_aspect_viewport.h"
 #include <mmsystem.h>
 
-#if defined(__ANDROID__)
-extern "C" int __system_property_get(const char *name, char *value);
-#endif
-
 static SDL_Window *MacWindow = 0;
 static SDL_Renderer *MacRenderer = 0;
 static SDL_Texture *MacTexture = 0;
@@ -1289,9 +1285,7 @@ bool MacSDL_SetMode(int width, int height)
 	if (!MacSDLReady) {
 		SDL_SetMainReady();
 #if defined(RA_MOBILE_TOUCH)
-		// The render driver is picked with renderer_flags at renderer creation
-		// below; the matching SDL_HINT_RENDER_DRIVER is set there (SDL prefers
-		// a named driver over the requested flags, so the two must agree).
+		SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
 		SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
 #else
 		SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
@@ -1355,35 +1349,7 @@ bool MacSDL_SetMode(int width, int height)
 #if defined(RA_MOBILE_TOUCH)
 	renderer_flags = SDL_RENDERER_ACCELERATED;
 #endif
-	// Note: waydroid/emulator x86_64 stacks (ANGLE over SwiftShader Vulkan)
-	// have an intermittent heap-corruption bug in the texture-upload staging
-	// path (rx::vk::ImageHelper::stageSubresourceUpdateImpl, SIGSEGV/SI_KERNEL)
-	// that can crash under sustained SDL_UpdateTexture traffic. debug.ra.renderer
-	// =software selects SDL's CPU renderer as a workaround; the accelerated
-	// renderer stays the default because it is much faster.
-#if defined(__ANDROID__)
-	char renderer_prop[16] = {0};
-	if (__system_property_get("debug.ra.renderer", renderer_prop) > 0) {
-		if (strcmp(renderer_prop, "software") == 0) {
-			renderer_flags = SDL_RENDERER_SOFTWARE;
-		} else if (strcmp(renderer_prop, "accelerated") == 0) {
-			renderer_flags = SDL_RENDERER_ACCELERATED;
-		}
-	}
-	SDL_Log("Command & Conquer renderer select: flags=0x%08x prop='%s'", renderer_flags, renderer_prop);
-#endif
-	// SDL_CreateRenderer prefers a named driver (SDL_HINT_RENDER_DRIVER) over
-	// the requested flags, so keep the hint in sync with renderer_flags.
-	SDL_SetHint(SDL_HINT_RENDER_DRIVER,
-			(renderer_flags & SDL_RENDERER_SOFTWARE) ? "software" : "opengles2");
 	MacRenderer = SDL_CreateRenderer(MacWindow, -1, renderer_flags);
-	if (!MacRenderer) {
-		SDL_Log("Command & Conquer CreateRenderer(0x%08x) failed: %s", renderer_flags, SDL_GetError());
-	}
-	if (!MacRenderer && (renderer_flags & SDL_RENDERER_SOFTWARE)) {
-		SDL_Log("Command & Conquer software renderer unavailable; retrying accelerated");
-		MacRenderer = SDL_CreateRenderer(MacWindow, -1, SDL_RENDERER_ACCELERATED);
-	}
 	if (!MacRenderer) {
 		mac_destroy_video_objects();
 		return false;

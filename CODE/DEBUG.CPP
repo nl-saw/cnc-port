@@ -46,30 +46,6 @@
 extern bool ScreenRecording;
 
 /***********************************************************************************************
- * Quick_Win_Cheat -- TEST HOOK: instantly flags the local player's house to win.              *
- *                                                                                             *
- *    Skips ahead to end-of-mission processing: the normal win sequence runs after the         *
- *    usual short delay. Intended for reproducing crashes that happen after several            *
- *    completed missions without playing through all of them. Bound to the Q key.              *
- *                                                                                             *
- * INPUT:   none                                                                               *
- *                                                                                             *
- * OUTPUT:  none                                                                               *
- *                                                                                             *
- * WARNINGS:   only compiled when CHEAT_KEYS is defined.                                       *
- ***********************************************************************************************/
-void Quick_Win_Cheat(void)
-{
-	/* Only meaningful while an actual game is running (menus have no PlayerPtr). */
-	if (!PlayerPtr || GameToPlay != GAME_NORMAL) {
-		return;
-	}
-
-	CCDebugString("DEBUG: Quick_Win_Cheat -- Q pressed; flagging house to win\n");
-	PlayerPtr->Flag_To_Win();
-}
-
-/***********************************************************************************************
  * Debug_Key -- Debug mode keyboard processing.                                                *
  *                                                                                             *
  *    If debugging is enabled, then this routine will be called for every keystroke that the   *
