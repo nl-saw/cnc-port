@@ -36,6 +36,7 @@ static float MacZoomOffsetY = 0.0f;
 static bool MacSDLReady = false;
 static bool MacQuitRequested = false;
 static bool MacFullscreen = false;
+static bool MacInTimerPump = false;
 static SDL_threadID MacMainThread = 0;
 static uint32_t MacPalette[256];
 static MSG MacMessageQueue[512];
@@ -1347,9 +1348,17 @@ bool MacSDL_SetMode(int width, int height)
 
 	Uint32 renderer_flags = SDL_RENDERER_SOFTWARE;
 #if defined(RA_MOBILE_TOUCH)
-	renderer_flags = SDL_RENDERER_ACCELERATED;
+	renderer_flags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
 #endif
 	MacRenderer = SDL_CreateRenderer(MacWindow, -1, renderer_flags);
+#if defined(RA_MOBILE_TOUCH)
+	if (!MacRenderer) {
+		// Some Android EGL stacks reject the vsync flag outright; retry uncapped
+		// so the game still starts rather than failing to create a renderer.
+		SDL_Log("Command & Conquer: vsync renderer unavailable, retrying without vsync");
+		MacRenderer = SDL_CreateRenderer(MacWindow, -1, SDL_RENDERER_ACCELERATED);
+	}
+#endif
 	if (!MacRenderer) {
 		mac_destroy_video_objects();
 		return false;
@@ -1408,7 +1417,9 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 	if (MacMainThread && SDL_ThreadID() != MacMainThread) {
 		return;
 	}
+	MacInTimerPump = true;
 	MacMM_PumpTimers();
+	MacInTimerPump = false;
 #if defined(RA_MOBILE_TOUCH)
 	mobile_maybe_send_long_press();
 #endif
@@ -1676,6 +1687,11 @@ bool MacSDL_TouchCursorHidden(void)
 #else
 	return false;
 #endif
+}
+
+bool MacSDL_InTimerPump(void)
+{
+	return MacInTimerPump;
 }
 
 int MacSDL_ConsumeMobilePointerDrag(int *x, int *y)

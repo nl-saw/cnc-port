@@ -1841,13 +1841,9 @@ void Call_Back_Delay(int time)
 {
 	CountDownTimerClass cd;
 
-	if (!ControlQ) {
-		if (Keyboard::Down(KN_LCTRL) && Keyboard::Down(KN_Q)) {
-			ControlQ = 1;
-			Keyboard::Clear();
-		}
-	}
-	if (ControlQ) time=0;
+	// Ctrl+Q turbo cheat removed for the touch build: it isn't needed here,
+	// and a stuck on-screen keyboard key could latch ControlQ and zero every
+	// frame delay, turning the render loop into an uncapped present storm.
 
 	cd.Set(time);
 	StreamLowImpact = true;
