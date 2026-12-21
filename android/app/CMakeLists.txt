@@ -29,6 +29,7 @@ target_compile_definitions(cnc_android PRIVATE
     ANDROID
     RA_ANDROID
     RA_MOBILE_TOUCH
+    CHEAT_KEYS
 )
 
 if(TARGET SDL2::SDL2)
