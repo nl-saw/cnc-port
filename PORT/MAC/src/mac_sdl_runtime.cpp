@@ -1378,10 +1378,6 @@ bool MacSDL_SetMode(int width, int height)
 	}
 	if (on_waydroid) {
 		renderer_flags = SDL_RENDERER_SOFTWARE;
-		// The game draws its own software cursor into the frame buffer; the
-		// window manager's cursor would otherwise show on top of it as a
-		// second pointer (waydroid presents a desktop-style pointer).
-		SDL_ShowCursor(0);
 	}
 	if (__system_property_get("debug.ra.renderer", renderer_prop) > 0) {
 		if (strcmp(renderer_prop, "software") == 0) {
