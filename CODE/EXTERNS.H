@@ -94,6 +94,7 @@ extern TCountDownTimerClass	CrateTimer;
 extern bool							CrateMaker;
 extern ThemeType					TransitTheme;
 extern bool							AllowVoice;
+extern bool							PlainMoveOrder;
 extern NewConfigType				NewConfig;
 extern char							BriefingText[512];
 extern char 						IntroMovie[_MAX_FNAME+_MAX_EXT];

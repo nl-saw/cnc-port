@@ -64,12 +64,19 @@ static bool MobileTouchCursorHidden = true;
 static bool MobilePointerDragCandidate = false;
 static int MobilePointerDragStartX = 0;
 static int MobilePointerDragStartY = 0;
+static bool MobilePlainMoveCandidate = false;
+static bool MobileTwoFingerTapCandidate = false;
+static unsigned long MobileTwoFingerTapTick = 0;
+static int MobileTwoFingerTapX = 0;
+static int MobileTwoFingerTapY = 0;
 
 #define MOBILE_CAMERA_MAX_FINGERS 4
 struct MobileCameraFinger {
 	long long id;
 	float x;
 	float y;
+	float start_x;
+	float start_y;
 	unsigned long down_ms;
 	int active;
 	int started_in_map;
@@ -756,6 +763,7 @@ static void mobile_queue_touch_output(MobileTouchGestureOutput const *out)
 				mac_queue_mouse_motion(touch_event->x, touch_event->y);
 				break;
 			case MOBILE_TOUCH_LEFT_DOWN:
+				MobilePlainMoveCandidate = false;
 				mac_queue_mouse_button_with_cursor(VK_LBUTTON, true, touch_event->x, touch_event->y, touch_event->update_cursor != 0);
 				break;
 			case MOBILE_TOUCH_LEFT_UP:
@@ -769,6 +777,17 @@ static void mobile_queue_touch_output(MobileTouchGestureOutput const *out)
 				break;
 		}
 	}
+}
+
+/*
+**	Emit a left click that the game will treat as a plain move (no
+**	attack-move auto-engagement). Used by the two-finger tap gesture.
+*/
+static void mobile_queue_plain_move_click(int x, int y)
+{
+	mac_queue_mouse_button_with_cursor(VK_LBUTTON, true, x, y, 0);
+	mac_queue_mouse_button_with_cursor(VK_LBUTTON, false, x, y, 0);
+	MobilePlainMoveCandidate = true;
 }
 
 static void mobile_maybe_send_long_press(void)
@@ -892,6 +911,8 @@ static MobileCameraFinger *mobile_camera_add_finger(long long id, float x, float
 			finger->id = id;
 			finger->x = x;
 			finger->y = y;
+			finger->start_x = x;
+			finger->start_y = y;
 			finger->down_ms = down_ms;
 			finger->active = 1;
 			finger->started_in_map = started_in_map;
@@ -1528,6 +1549,7 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				}
 
 				if (first_finger) {
+					MobileTwoFingerTapCandidate = false;
 					MobileCameraPrimaryId = finger->id;
 					MobileCameraPrimaryStartedInMap = started_in_map != 0;
 					MobileCameraCameraOnly = !inside;
@@ -1540,6 +1562,23 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 						mobile_queue_touch_output(&out);
 					}
 				} else {
+					bool two_finger_tap = false;
+					unsigned long now = (unsigned long)mac_now_ms();
+					if (!MobileCameraCameraOnly && MobileCameraFingerCount == 2 &&
+							MobileTouch.primary_active && !MobileTouch.left_down &&
+							!MobileTouch.tap_cancelled && !MobileTouch.long_press_sent &&
+							MobileCameraPrimaryStartedInMap &&
+							(unsigned long)(now - MobileTouch.down_tick) < 600) {
+						two_finger_tap = true;
+					}
+					if (two_finger_tap) {
+						MobileTwoFingerTapCandidate = true;
+						MobileTwoFingerTapTick = now;
+						MobileTwoFingerTapX = MobileTouch.start_x;
+						MobileTwoFingerTapY = MobileTouch.start_y;
+					} else {
+						MobileTwoFingerTapCandidate = false;
+					}
 					if (!MobileCameraCameraOnly) {
 						MobileTouchGestureOutput out;
 						MobileTouchGesture_Begin(&MobileTouch, finger->id, x, y, mac_now_ms(), &out);
@@ -1565,6 +1604,17 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				finger->x = window_x;
 				finger->y = window_y;
 
+				if (MobileTwoFingerTapCandidate) {
+					for (int index = 0; index < MOBILE_CAMERA_MAX_FINGERS; ++index) {
+						MobileCameraFinger const * active = &MobileCameraFingers[index];
+						if (active->active &&
+								(fabs(active->x - active->start_x) > 24.0f ||
+								fabs(active->y - active->start_y) > 24.0f)) {
+							MobileTwoFingerTapCandidate = false;
+							break;
+						}
+					}
+				}
 				if (MobileCameraFingerCount >= 2) {
 					mobile_camera_apply_pinch();
 					break;
@@ -1592,6 +1642,32 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 				int y = 0;
 				mobile_logical_point(event.tfinger.x, event.tfinger.y, &x, &y);
 				MobileCameraFinger *finger = mobile_camera_find_finger((long long)event.tfinger.fingerId);
+				bool plain_move_tap = MobileTwoFingerTapCandidate;
+				if (plain_move_tap) {
+					unsigned long now = (unsigned long)mac_now_ms();
+					if ((unsigned long)(now - MobileTwoFingerTapTick) > 600) {
+						plain_move_tap = false;
+					}
+					if (finger &&
+							(fabs(finger->x - finger->start_x) > 24.0f ||
+							fabs(finger->y - finger->start_y) > 24.0f)) {
+						plain_move_tap = false;
+					}
+					if (plain_move_tap) {
+						for (int index = 0; index < MOBILE_CAMERA_MAX_FINGERS; ++index) {
+							MobileCameraFinger const * active = &MobileCameraFingers[index];
+							if (active->active &&
+									(fabs(active->x - active->start_x) > 24.0f ||
+									fabs(active->y - active->start_y) > 24.0f)) {
+								plain_move_tap = false;
+								break;
+							}
+						}
+					}
+					if (!plain_move_tap) {
+						MobileTwoFingerTapCandidate = false;
+					}
+				}
 				if (!MobileCameraCameraOnly) {
 					if (finger && MobileTouch.primary_active && finger->id == MobileTouch.primary_finger) {
 						mobile_camera_clamp_drag_point(finger->id, &x, &y);
@@ -1599,6 +1675,10 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 					MobileTouchGestureOutput out;
 					MobileTouchGesture_End(&MobileTouch, (long long)event.tfinger.fingerId, x, y, &out);
 					mobile_queue_touch_output(&out);
+				}
+				if (plain_move_tap) {
+					MobileTwoFingerTapCandidate = false;
+					mobile_queue_plain_move_click(MobileTwoFingerTapX, MobileTwoFingerTapY);
 				}
 				if (finger) {
 					mobile_camera_remove_finger((long long)event.tfinger.fingerId);
@@ -1611,6 +1691,7 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 					MobileCameraPrimaryStartedInMap = false;
 					MobileCameraCameraOnly = false;
 					MobileCameraMultiTouchUsed = false;
+					MobileTwoFingerTapCandidate = false;
 				}
 				break;
 			}
@@ -1711,6 +1792,19 @@ int MacSDL_ConsumeMobilePointerDrag(int *x, int *y)
 #else
 	(void)x;
 	(void)y;
+	return 0;
+#endif
+}
+
+int MacSDL_ConsumeMobilePlainMove(void)
+{
+#if defined(RA_MOBILE_TOUCH)
+	if (!MobilePlainMoveCandidate) {
+		return 0;
+	}
+	MobilePlainMoveCandidate = false;
+	return 1;
+#else
 	return 0;
 #endif
 }

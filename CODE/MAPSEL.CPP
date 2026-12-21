@@ -689,7 +689,15 @@ void Map_Selection(void)
 
 	Keyboard::Clear();
 	while (!done) {
-		Cycle_Call_Back_Delay(1,progresspalette);
+		/*
+		**	Avoid the palette-only color cycle here. On the Adreno GLES driver
+		**	that cycle makes the renderer re-upload the whole frame texture
+		**	~15 times a second while this screen sits idle, and the driver
+		**	eventually crashes in glBindTexture (SDL_UpdateTexture). The
+		**	screen is waiting for a country click; keep the event pump and
+		**	redraws but use a static palette.
+		*/
+		Call_Back_Delay(1);
 
 		// Check for the mouse button
 		if (Keyboard::Check()) {
