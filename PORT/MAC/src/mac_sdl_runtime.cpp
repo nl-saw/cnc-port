@@ -36,6 +36,7 @@ static float MacZoomOffsetY = 0.0f;
 static bool MacSDLReady = false;
 static bool MacQuitRequested = false;
 static bool MacFullscreen = false;
+static bool MacInTimerPump = false;
 static SDL_threadID MacMainThread = 0;
 static uint32_t MacPalette[256];
 static MSG MacMessageQueue[512];
@@ -1416,7 +1417,9 @@ static void mac_sdl_pump_events(bool allow_idle_delay)
 	if (MacMainThread && SDL_ThreadID() != MacMainThread) {
 		return;
 	}
+	MacInTimerPump = true;
 	MacMM_PumpTimers();
+	MacInTimerPump = false;
 #if defined(RA_MOBILE_TOUCH)
 	mobile_maybe_send_long_press();
 #endif
@@ -1684,6 +1687,11 @@ bool MacSDL_TouchCursorHidden(void)
 #else
 	return false;
 #endif
+}
+
+bool MacSDL_InTimerPump(void)
+{
+	return MacInTimerPump;
 }
 
 int MacSDL_ConsumeMobilePointerDrag(int *x, int *y)
