@@ -24,6 +24,9 @@
 - Added Android IME text entry for hall-of-fame names and save descriptions, including re-showing the keyboard when an active prompt is tapped.
 - Added fallback text for missing map-selection and bonus-mission strings when the loaded `CONQUER.ENG` is shorter than expected.
 - Moved tactical zoom scaling to the GPU and cached palette conversion/texture uploads for unchanged frames, reducing CPU work without changing game timing or logic.
+- Fixed an Adreno `eglSwapBuffers` crash when opening map-select by enabling vsync on the mobile renderer, with a fallback to an uncapped renderer if the EGL stack rejects the vsync flag.
+- Fixed dragging a selection rectangle stalling the simulation: the software cursor's 60 Hz timer was presenting the primary surface on every Lock/Unlock pair, blocking on vsync inside the input path. Frames now present only from the normal display blit.
+- Removed the Ctrl+Q turbo cheat from the touch build (it could latch into an uncapped present storm), and added a `CHEAT_KEYS`-only Q quick-win hook for crash-reproduction testing.
 - Android now builds a working release APK for arm64-v8a and x86_64, currently signed with the debug key for local testing.
 
 `cnc-port` lets you play Command & Conquer (1995) on a modern Mac. Android debug and release builds, and iOS debug builds, are available for local development and testing, with SDL2 providing the platform layer.
