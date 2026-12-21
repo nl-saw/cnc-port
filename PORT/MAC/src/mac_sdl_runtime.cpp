@@ -1347,9 +1347,17 @@ bool MacSDL_SetMode(int width, int height)
 
 	Uint32 renderer_flags = SDL_RENDERER_SOFTWARE;
 #if defined(RA_MOBILE_TOUCH)
-	renderer_flags = SDL_RENDERER_ACCELERATED;
+	renderer_flags = SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC;
 #endif
 	MacRenderer = SDL_CreateRenderer(MacWindow, -1, renderer_flags);
+#if defined(RA_MOBILE_TOUCH)
+	if (!MacRenderer) {
+		// Some Android EGL stacks reject the vsync flag outright; retry uncapped
+		// so the game still starts rather than failing to create a renderer.
+		SDL_Log("Command & Conquer: vsync renderer unavailable, retrying without vsync");
+		MacRenderer = SDL_CreateRenderer(MacWindow, -1, SDL_RENDERER_ACCELERATED);
+	}
+#endif
 	if (!MacRenderer) {
 		mac_destroy_video_objects();
 		return false;
