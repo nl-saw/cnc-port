@@ -1286,6 +1286,10 @@ bool MacSDL_SetMode(int width, int height)
 		return false;
 	}
 
+#if defined(__ANDROID__)
+	SDL_Log("Command & Conquer SetMode(%d,%d)", width, height);
+#endif
+
 	if (!MacSDLReady) {
 		SDL_SetMainReady();
 #if defined(RA_MOBILE_TOUCH)
@@ -1358,11 +1362,23 @@ bool MacSDL_SetMode(int width, int height)
 	// Note: waydroid/emulator x86_64 stacks (ANGLE over SwiftShader Vulkan)
 	// have an intermittent heap-corruption bug in the texture-upload staging
 	// path (rx::vk::ImageHelper::stageSubresourceUpdateImpl, SIGSEGV/SI_KERNEL)
-	// that can crash under sustained SDL_UpdateTexture traffic. debug.ra.renderer
-	// =software selects SDL's CPU renderer as a workaround; the accelerated
-	// renderer stays the default because it is much faster.
+	// that crashes under sustained SDL_UpdateTexture traffic (e.g. the map
+	// select animation). Waydroid is detected through its unique product
+	// properties and defaults to SDL's CPU renderer there; phones keep the
+	// accelerated renderer (real GPU drivers, no SwiftShader involved).
+	// debug.ra.renderer=software|accelerated overrides the choice either way.
 #if defined(__ANDROID__)
 	char renderer_prop[16] = {0};
+	char platform_prop[64] = {0};
+	__system_property_get("ro.product.manufacturer", platform_prop);
+	bool on_waydroid = strcmp(platform_prop, "Waydroid") == 0;
+	if (!on_waydroid) {
+		__system_property_get("ro.board.platform", platform_prop);
+		on_waydroid = strcmp(platform_prop, "waydroid") == 0;
+	}
+	if (on_waydroid) {
+		renderer_flags = SDL_RENDERER_SOFTWARE;
+	}
 	if (__system_property_get("debug.ra.renderer", renderer_prop) > 0) {
 		if (strcmp(renderer_prop, "software") == 0) {
 			renderer_flags = SDL_RENDERER_SOFTWARE;
@@ -1370,7 +1386,8 @@ bool MacSDL_SetMode(int width, int height)
 			renderer_flags = SDL_RENDERER_ACCELERATED;
 		}
 	}
-	SDL_Log("Command & Conquer renderer select: flags=0x%08x prop='%s'", renderer_flags, renderer_prop);
+	SDL_Log("Command & Conquer renderer select: flags=0x%08x prop='%s' platform='%s'",
+			renderer_flags, renderer_prop, platform_prop);
 #endif
 	// SDL_CreateRenderer prefers a named driver (SDL_HINT_RENDER_DRIVER) over
 	// the requested flags, so keep the hint in sync with renderer_flags.
@@ -1393,6 +1410,15 @@ bool MacSDL_SetMode(int width, int height)
 	if (SDL_GetRendererInfo(MacRenderer, &renderer_info) == 0) {
 		SDL_Log("Command & Conquer renderer=%s flags=0x%08x", renderer_info.name ? renderer_info.name : "(unknown)", renderer_info.flags);
 	}
+#if defined(__ANDROID__)
+	{
+		int out_w = 0;
+		int out_h = 0;
+		SDL_GetRendererOutputSize(MacRenderer, &out_w, &out_h);
+		SDL_Log("Command & Conquer renderer output=%dx%d window=%dx%d",
+				out_w, out_h, MacWidth, MacHeight);
+	}
+#endif
 	SDL_SetRenderDrawColor(MacRenderer, 0, 0, 0, 255);
 	MacTexture = SDL_CreateTexture(MacRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
 	return MacTexture != 0;
@@ -1733,8 +1759,59 @@ int MacSDL_ConsumeMobilePointerDrag(int *x, int *y)
 #endif
 }
 
+#if defined(__ANDROID__)
+/*
+**	Lightweight frame-cadence measurement for performance checks (e.g. the
+**	software renderer on waydroid). Logs average fps and the worst frame
+**	every 120 presents (~2 s at 60 fps). Measurement only - it does not
+**	alter game timing or logic.
+*/
+static Uint32 MacPresentTickLast = 0;
+static unsigned int MacPresentFrames = 0;
+static Uint32 MacPresentFrameMsTotal = 0;
+static Uint32 MacPresentFrameMsMax = 0;
+static Uint32 MacPresentConvMsTotal = 0;
+static unsigned int MacPresentConvFrames = 0;
+static Uint32 MacPresentRenderMsTotal = 0;
+
+static void mac_present_stats_tick(void)
+{
+	Uint32 now = SDL_GetTicks();
+	if (MacPresentTickLast != 0) {
+		Uint32 delta = now - MacPresentTickLast;
+		MacPresentFrames++;
+		MacPresentFrameMsTotal += delta;
+		if (delta > MacPresentFrameMsMax) {
+			MacPresentFrameMsMax = delta;
+		}
+	}
+	MacPresentTickLast = now;
+	if (MacPresentFrames >= 120) {
+		float avg_ms = (float)MacPresentFrameMsTotal / (float)MacPresentFrames;
+		SDL_Log("Command & Conquer perf: %.1f fps, frame avg %.2f ms, max %u ms,"
+				" conv avg %.2f ms (%u/%u), draw avg %.2f ms",
+				avg_ms > 0.0f ? 1000.0f / avg_ms : 0.0f, avg_ms,
+				(unsigned int)MacPresentFrameMsMax,
+				MacPresentConvFrames > 0 ?
+						(float)MacPresentConvMsTotal / (float)MacPresentConvFrames : 0.0f,
+				MacPresentConvFrames, MacPresentFrames,
+				MacPresentFrames > 0 ?
+						(float)MacPresentRenderMsTotal / (float)MacPresentFrames : 0.0f);
+		MacPresentFrames = 0;
+		MacPresentFrameMsTotal = 0;
+		MacPresentFrameMsMax = 0;
+		MacPresentConvMsTotal = 0;
+		MacPresentConvFrames = 0;
+		MacPresentRenderMsTotal = 0;
+	}
+}
+#endif
+
 void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pitch)
 {
+#if defined(__ANDROID__)
+	mac_present_stats_tick();
+#endif
 	if (!pixels || width <= 0 || height <= 0) {
 		return;
 	}
@@ -1784,6 +1861,9 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	*/
 	if (!MacUploadedFrameValid ||
 			!mac_frame_matches_uploaded(pixels, width, height, pitch)) {
+#if defined(__ANDROID__)
+		Uint32 mac_t_conv0 = SDL_GetTicks();
+#endif
 		int needed = width * height;
 		if (needed > MacFramePixels) {
 			uint32_t *new_frame = (uint32_t *)realloc(MacFrame, (size_t)needed * sizeof(uint32_t));
@@ -1805,8 +1885,15 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 		} else {
 			MacUploadedFrameValid = false;
 		}
+#if defined(__ANDROID__)
+		MacPresentConvMsTotal += SDL_GetTicks() - mac_t_conv0;
+		MacPresentConvFrames++;
+#endif
 	}
 
+#if defined(__ANDROID__)
+	Uint32 mac_t_render0 = SDL_GetTicks();
+#endif
 	SDL_SetRenderDrawColor(MacRenderer, 0, 0, 0, 255);
 	SDL_RenderClear(MacRenderer);
 	SDL_RenderCopy(MacRenderer, MacTexture, 0, &destination);
@@ -1836,6 +1923,9 @@ void MacSDL_Present8(unsigned char const *pixels, int width, int height, int pit
 	}
 #endif
 	SDL_RenderPresent(MacRenderer);
+#if defined(__ANDROID__)
+	MacPresentRenderMsTotal += SDL_GetTicks() - mac_t_render0;
+#endif
 }
 
 extern "C" void CNC95_MobileStartTextInput(void)
