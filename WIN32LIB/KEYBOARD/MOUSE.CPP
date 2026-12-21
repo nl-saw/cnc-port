@@ -470,7 +470,25 @@ void WWMouseClass::Draw_Mouse(GraphicViewPortClass *scr)
 
 	if (State != 0) return;
 #if defined(RA_MOBILE_TOUCH)
-	if (MacSDL_TouchCursorHidden()) return;
+	if (MacSDL_TouchCursorHidden()) {
+		// The cursor must not remain in the buffer we are about to blit: the
+		// previous visible Draw_Mouse left cursor pixels in `scr` (the
+		// non-forced Erase_Mouse call from Blit_Display is a no-op), so
+		// without this the stale cursor -- frozen in whatever shape it had
+		// when the finger lifted -- gets re-blitted every frame (the ghost
+		// cursor / second-pointer bug on touch devices).
+		if (EraseBuffX != -1 || EraseBuffY != -1) {
+			MouseUpdate++;
+			if (scr->Lock()) {
+				Mouse_Shadow_Buffer(this, scr, EraseBuffer, EraseBuffX, EraseBuffY, EraseBuffHotX, EraseBuffHotY, 0);
+				scr->Unlock();
+			}
+			MouseUpdate--;
+			EraseBuffX = -1;
+			EraseBuffY = -1;
+		}
+		return;
+	}
 #endif
 	MouseUpdate++;
 	//
